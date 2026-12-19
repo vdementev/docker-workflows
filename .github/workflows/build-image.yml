@@ -451,13 +451,15 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       # The host needs a static qemu-x86_64 that kit/uarch.sh mounts into the image. On
-      # Ubuntu 26.04 qemu-user ships it (static-pie) and registers no binfmt handlers, so
-      # setup-qemu-action below stays the only registrar.
+      # Ubuntu 26.04 qemu-user ships it (static-pie). Its recommended qemu-user-binfmt
+      # would register Ubuntu's qemu-aarch64, whose default CPU lacks pointer
+      # authentication (armv9-a binaries die with SIGILL), and setup-qemu-action keeps an
+      # existing registration. Without recommends the action stays the only registrar.
       - name: Install qemu-user
         if: inputs.uarch-command != ''
         run: |
           sudo apt-get update
-          sudo apt-get install -y qemu-user
+          sudo apt-get install -y --no-install-recommends qemu-user
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -523,6 +525,7 @@ jobs:
 
       - name: arm64 smoke
         if: inputs.arm64-smoke != ''
+        timeout-minutes: 20
         env:
           IMAGE: ${{ env.TEST_IMAGE }}-arm64
           DOCKER_DEFAULT_PLATFORM: linux/arm64
