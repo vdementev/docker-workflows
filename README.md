@@ -25,7 +25,7 @@ jobs:
     secrets: inherit
 ```
 
-Key inputs (see the workflow file for the full list): `namespace` (defaults to the `DOCKERHUB_USERNAME` secret), `dockerfile`, `context`, `target` (Dockerfile stage), `platforms`, `build-args`, `labels` (metadata-action spec), `cache-scope` (set per matrix entry; the GHA cache scope rotates daily so package layers cannot go stale; only pull-request (not fork) and push runs use the cache, scheduled and manual runs build cold), `test-command` (runs with `$IMAGE` pointing at the locally built amd64 image), `version-command` / `version-tag-suffix`, `docs-paths`, `trivy-severity` / `trivy-ignore-unfixed`, `kev-gate`, `license-gate`, `cosign`, `timeout-minutes`.
+Key inputs (see the workflow file for the full list): `namespace` (defaults to the `DOCKERHUB_USERNAME` secret), `dockerfile`, `context`, `target` (Dockerfile stage), `platforms`, `build-args`, `labels` (metadata-action spec), `cache-scope` (set per matrix entry; the GHA cache scope rotates daily so package layers cannot go stale; only pull-request (not fork) and push runs use the cache, scheduled and manual runs build cold), `test-command` (runs with `$IMAGE` pointing at the locally built amd64 image), `version-command` / `version-tag-suffix` / `version-tag-levels`, `docs-paths`, `trivy-severity` / `trivy-ignore-unfixed`, `kev-gate`, `license-gate`, `cosign`, `timeout-minutes`.
 
 Opt-in inputs for images built from the family kit (all default to today's behavior):
 
@@ -39,7 +39,7 @@ The workflow exposes the published tag names as the output `tags`, one per line,
 
 ### Vendoring the kit
 
-An image repo copies the kit with `kit/sync.sh <repo>` from a clean docker-workflows checkout whose `HEAD` is on `main`; it writes `kit/KIT_REF`, the kit commit. A first job, `kit`, runs for every caller: without `kit/` it skips with a notice; with `kit/KIT_REF` it clones `kit-repo` and runs the `check.sh` from `v1` (never the vendored copy) against the caller; `kit/` without `kit/KIT_REF` fails (the kit repo itself is exempt). `build` needs `kit` and fails when it did not succeed, also on a docs-only change, so an edited, extra or missing vendored file, or a `KIT_REF` that is not a commit on the kit repo's `main`, fails the required `… / build` check instead of skipping it. A `KIT_REF` behind `v1` only warns. `elf-audit: true` needs `kit/elf-audit.sh` and a `uarch-command` that runs `kit/uarch.sh` needs that file, and either needs `kit/KIT_REF`; when one is missing the build fails with `kit/<file> missing: vendor the kit (kit/sync.sh)`. `kit-check.yml` runs the same check as a standalone workflow:
+An image repo copies the kit with `kit/sync.sh <repo>` from a clean docker-workflows checkout whose `HEAD` is on `main`; it writes `kit/KIT_REF`, the kit commit. A first job, `kit`, runs for every caller: without `kit/` it skips with a notice; with `kit/KIT_REF` it clones `kit-repo` and runs the `check.sh` from `v1` (never the vendored copy) against the caller; `kit/` without `kit/KIT_REF` fails (the kit repo itself is exempt). `build` needs `kit` and fails when it did not succeed, also on a docs-only change, so an edited, extra or missing vendored file, or a `KIT_REF` that is not a commit on the kit repo's `main`, fails the required `… / build` check instead of skipping it. A `KIT_REF` behind `v1` only warns. `elf-audit: true` needs `kit/elf-audit.sh` and a `uarch-command` that runs `kit/uarch.sh` needs that file, and either needs `kit/KIT_REF`; when one is missing the build fails with `kit/<file> missing: vendor the kit (kit/sync.sh)`. When `kit/KIT_REF` exists, `build-image.yml` also passes it to every build as the build-arg `KIT_REF=<sha>` and labels the published image `com.lotuswebagency.kit-ref=<sha>`, so a Dockerfile declares `ARG KIT_REF` instead of hard-coding the sha; without the file nothing is added. The checker is always the one at `v1` of `kit-repo`: when that has no `kit/check.sh` the job fails with `kit check unavailable: <kit-repo> v1 has no kit/check.sh (kit not released yet)`, and a vendoring caller passes only after the kit is released and `v1` re-pointed. `kit-check.yml` runs the same check as a standalone workflow:
 
 ```yaml
 jobs:
@@ -89,6 +89,10 @@ deliberately unpinned.
 image per flavor (`-nginx` → `6.0.2-nginx`, `6.0-nginx`). The step fails the
 build if the command prints something that is not a version, so a broken
 extraction cannot publish a garbage tag.
+
+`version-tag-levels` picks the second tag: `major-minor` (default, `29.10.2` and
+`29.10`) or `major` (`29.10.2` and `29`), for images that publish only the full
+version and the major (`19.0` and `19`). Any other value fails the build.
 
 The Trivy gate fails the build on fixable CRITICAL/HIGH findings. Accepted risks go in a `.trivyignore` file in the caller repo root — it is picked up automatically.
 

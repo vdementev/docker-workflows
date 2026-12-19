@@ -73,6 +73,13 @@ on:
         required: false
         type: string
         default: ""
+      version-tag-levels:
+        description: |
+          Which tags version-command derives: major-minor (<version>, <major.minor>) or
+          major (<version>, <major>). Anything else fails the build.
+        required: false
+        type: string
+        default: major-minor
       cache-scope:
         description: "GHA cache scope; set per matrix entry when one repo builds several variants"
         required: false
@@ -310,7 +317,7 @@ jobs:
           # Out of the workspace, so check.sh's scan of the caller never reads the kit source.
           mv "$GITHUB_WORKSPACE/.kit-src" "$RUNNER_TEMP/kit-src"
           if ! git -C "$RUNNER_TEMP/kit-src" show v1:kit/check.sh > "$RUNNER_TEMP/check.sh"; then
-            echo "::error::kit: v1 of $KIT_REPO has no kit/check.sh"
+            echo "::error::kit check unavailable: $KIT_REPO v1 has no kit/check.sh (kit not released yet)"
             exit 1
           fi
           bash "$RUNNER_TEMP/check.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/kit-src"
@@ -418,7 +425,8 @@ jobs:
           fi
           exit "$fail"
 
-      # inputs.build-args verbatim, plus UARCH when set, so the test, arm64 and publish builds agree.
+      # inputs.build-args verbatim, plus UARCH when set and KIT_REF when the caller vendors the
+      # kit, so the test, arm64 and publish builds agree. kit-ref also feeds the image label.
       - name: Compute build args
         id: buildargs
         env:
@@ -427,8 +435,20 @@ jobs:
         run: |
           value="$BUILD_ARGS"
           [ -z "$UARCH" ] || value="${value:+$value$'\n'}UARCH=$UARCH"
+          kit_ref=""
+          if [ -f kit/KIT_REF ]; then
+            kit_ref="$(tr -d '[:space:]' < kit/KIT_REF)"
+            if ! [[ "$kit_ref" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error file=kit/KIT_REF::kit/KIT_REF must be a full 40-hex commit, got '$kit_ref'"
+              exit 1
+            fi
+            value="${value:+$value$'\n'}KIT_REF=$kit_ref"
+          fi
           delim="BUILD_ARGS_$(openssl rand -hex 8)"
-          printf 'value<<%s\n%s\n%s\n' "$delim" "$value" "$delim" >> "$GITHUB_OUTPUT"
+          {
+            printf 'value<<%s\n%s\n%s\n' "$delim" "$value" "$delim"
+            [ -z "$kit_ref" ] || echo "kit-ref=$kit_ref"
+          } >> "$GITHUB_OUTPUT"
 
       # The host needs a static qemu-x86_64 that kit/uarch.sh mounts into the image. On
       # Ubuntu 26.04 qemu-user ships it (static-pie) and registers no binfmt handlers, so
@@ -622,6 +642,7 @@ jobs:
         if: inputs.version-command != ''
         env:
           IMAGE: ${{ env.TEST_IMAGE }}
+          LEVELS: ${{ inputs.version-tag-levels }}
         run: |
           set -euo pipefail
           version="$(${{ inputs.version-command }})"
@@ -629,8 +650,16 @@ jobs:
             [0-9]*.[0-9]*) ;;
             *) echo "version-command printed '$version', which is not a version" >&2; exit 1 ;;
           esac
+          case "$LEVELS" in
+            major-minor|major) ;;
+            *) echo "version-tag-levels must be major-minor or major, got '$LEVELS'" >&2; exit 1 ;;
+          esac
           suffix='${{ inputs.version-tag-suffix }}'
-          series="$(echo "$version" | cut -d. -f1,2)"
+          if [ "$LEVELS" = major ]; then
+            series="$(echo "$version" | cut -d. -f1)"
+          else
+            series="$(echo "$version" | cut -d. -f1,2)"
+          fi
           {
             echo "version=$version"
             echo "tags<<TAGS_EOF"
@@ -653,6 +682,7 @@ jobs:
           labels: |
             ${{ inputs.labels }}
             ${{ steps.version.outputs.version && format('org.opencontainers.image.version={0}', steps.version.outputs.version) || '' }}
+            ${{ steps.buildargs.outputs.kit-ref && format('com.lotuswebagency.kit-ref={0}', steps.buildargs.outputs.kit-ref) || '' }}
 
       # Suffix after metadata-action, not through its flavor input: flavor would also
       # suffix org.opencontainers.image.version, which stays the bare upstream version.
