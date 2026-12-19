@@ -32,7 +32,7 @@ Opt-in inputs for images built from the family kit (all default to today's behav
 - `uarch` — `baseline` or `v3`. Passes the build-arg `UARCH` and adds the level to the cache scope. `v3` also appends `-v3` to every tag, after `version-tag-suffix` (`1.2.3-nginx-v3`, `latest-v3`), including the entries of `tags`; `baseline` and empty leave the tags as they are.
 - `uarch-command` — shell command run after the test with `$IMAGE` (the amd64 test image) and `$UARCH` set, e.g. `kit/uarch.sh "$IMAGE" "$UARCH" /usr/sbin/nginx -v`. Installs `qemu-user-static` on the runner.
 - `elf-audit` — `true` runs `kit/elf-audit.sh` on the amd64 test image, and on the arm64 image when `arm64-smoke` is set (with `binutils-aarch64-linux-gnu`). `elf-audit-paths` lists image paths, space-separated; empty uses the script's defaults.
-- `arm64-smoke` — shell command run against a `linux/arm64` build of the image under QEMU, with `$IMAGE` set to it. The arm64 image is built with `--load` and reads the job's cache.
+- `arm64-smoke` — shell command run against a `linux/arm64` build of the image under QEMU, with `$IMAGE` set to it. The arm64 image is built with `--load` and reads the job's cache. The step runs with `DOCKER_DEFAULT_PLATFORM=linux/arm64`, so `docker build`, `run` and `create` in the command pick the arm64 image.
 - `kit-repo` — repository the kit check clones (default `vdementev/docker-workflows`).
 
 The workflow exposes the published tag names as the output `tags`, one per line, without the image repository (`latest`, `1.2.3-nginx-v3`): a full reference embeds the `DOCKERHUB_USERNAME` secret, and the runner drops job outputs that contain a secret. `selftest-build.yml` calls the workflow on the kit fixture and asserts the baseline and v3 tag sets.

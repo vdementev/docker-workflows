@@ -525,6 +525,7 @@ jobs:
         if: inputs.arm64-smoke != ''
         env:
           IMAGE: ${{ env.TEST_IMAGE }}-arm64
+          DOCKER_DEFAULT_PLATFORM: linux/arm64
           UARCH: ${{ inputs.uarch }}
         run: ${{ inputs.arm64-smoke }}
 
@@ -538,6 +539,7 @@ jobs:
         if: inputs.elf-audit && inputs.arm64-smoke != ''
         env:
           IMAGE: ${{ env.TEST_IMAGE }}-arm64
+          DOCKER_DEFAULT_PLATFORM: linux/arm64
           ELF_AUDIT_PATHS: ${{ inputs.elf-audit-paths }}
           DISASSEMBLER: aarch64-linux-gnu-objdump
         run: |
