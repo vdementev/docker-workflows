@@ -69,8 +69,125 @@ test_fixture_digest_matches() {
   [ -n "$pinned" ] && [ "$pinned" = "$(cat "$KIT/wolfi-base.digest")" ]
 }
 
+T="$(mktemp -d "${TMPDIR:-/tmp}/kit-XXXXXX")"
+trap 'rm -rf "$T"' EXIT
+GIT=(git -c core.fsmonitor=false -c user.name=t -c user.email=t@t -c commit.gpgsign=false)
+
+mk_dw() {
+  rm -rf "$T/dw" "$T/repo"
+  mkdir -p "$T/dw" "$T/repo"
+  cp -R "$KIT" "$T/dw/kit"
+  git -C "$T/dw" init -q
+  "${GIT[@]}" -C "$T/dw" add -A
+  "${GIT[@]}" -C "$T/dw" commit -q -m a
+}
+
+mk_vendored() {
+  mk_dw
+  "$T/dw/kit/sync.sh" "$T/repo" >/dev/null
+}
+
+test_check_not_vendored() {
+  mk_dw
+  local out
+  out="$("$KIT/check.sh" "$T/repo" "$T/dw" 2>&1)" || return 1
+  case "$out" in *"not vendored"*) ;; *) return 1 ;; esac
+}
+
+test_check_clean() {
+  mk_vendored
+  "${GIT[@]}" -C "$T/dw" tag v1
+  local out
+  out="$("$KIT/check.sh" "$T/repo" "$T/dw" 2>&1)" || return 1
+  case "$out" in *"::warning::"*) return 1 ;; esac
+}
+
+test_check_edited_fails() {
+  mk_vendored
+  echo "# x" >>"$T/repo/kit/cflags.sh"
+  local out rc=0
+  out="$("$KIT/check.sh" "$T/repo" "$T/dw" 2>&1)" || rc=$?
+  [ "$rc" = 1 ] && case "$out" in *kit/cflags.sh*) ;; *) return 1 ;; esac
+}
+
+test_check_extra_file_fails() {
+  mk_vendored
+  echo x >"$T/repo/kit/extra.sh"
+  local out rc=0
+  out="$("$KIT/check.sh" "$T/repo" "$T/dw" 2>&1)" || rc=$?
+  [ "$rc" = 1 ] && case "$out" in *kit/extra.sh*) ;; *) return 1 ;; esac
+}
+
+test_check_missing_file_fails() {
+  mk_vendored
+  rm "$T/repo/kit/arch.sh"
+  local rc=0
+  "$KIT/check.sh" "$T/repo" "$T/dw" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 1 ]
+}
+
+test_check_foreign_digest_fails() {
+  mk_vendored
+  echo "FROM cgr.dev/chainguard/wolfi-base:latest@sha256:$(printf 'b%.0s' {1..64})" >"$T/repo/Dockerfile"
+  local out rc=0
+  out="$("$KIT/check.sh" "$T/repo" "$T/dw" 2>&1)" || rc=$?
+  [ "$rc" = 1 ] && case "$out" in *Dockerfile*) ;; *) return 1 ;; esac
+}
+
+test_check_family_digest_passes() {
+  mk_vendored
+  echo "FROM $(cat "$KIT/wolfi-base.digest")" >"$T/repo/Dockerfile"
+  "$KIT/check.sh" "$T/repo" "$T/dw" >/dev/null 2>&1
+}
+
+test_check_behind_v1_warns() {
+  mk_vendored
+  echo "# b" >>"$T/dw/kit/cflags.sh"
+  "${GIT[@]}" -C "$T/dw" commit -q -am b
+  "${GIT[@]}" -C "$T/dw" tag v1
+  local out
+  out="$("$KIT/check.sh" "$T/repo" "$T/dw" 2>&1)" || return 1
+  case "$out" in *"::warning::kit is behind v1"*) ;; *) return 1 ;; esac
+}
+
+test_check_no_v1_warns() {
+  mk_vendored
+  local out
+  out="$("$KIT/check.sh" "$T/repo" "$T/dw" 2>&1)" || return 1
+  case "$out" in *"::warning::kit: v1 not found"*) ;; *) return 1 ;; esac
+}
+
+test_check_unknown_ref_fails() {
+  mk_vendored
+  echo 0000000000000000000000000000000000000000 >"$T/repo/kit/KIT_REF"
+  local rc=0
+  "$KIT/check.sh" "$T/repo" "$T/dw" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 1 ]
+}
+
+test_sync_dirty_refuses() {
+  mk_dw
+  echo "# x" >>"$T/dw/kit/cflags.sh"
+  local rc=0
+  "$T/dw/kit/sync.sh" "$T/repo" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 1 ]
+}
+
+test_sync_contents() {
+  mk_dw
+  mkdir -p "$T/repo/kit"
+  echo stale >"$T/repo/kit/stale.sh"
+  "$T/dw/kit/sync.sh" "$T/repo" >/dev/null || return 1
+  [ ! -e "$T/repo/kit/stale.sh" ] && [ ! -e "$T/repo/kit/tests" ] && [ -f "$T/repo/kit/cflags.sh" ] &&
+    [ "$(cat "$T/repo/kit/KIT_REF")" = "$(git -C "$T/dw" rev-parse HEAD)" ]
+}
+
 for t in test_cflags_amd64_baseline test_cflags_amd64_v3 test_cflags_arm64_v3 test_cflags_cxx \
-  test_cflags_clang test_ldflags test_bad_args test_digest_format test_fixture_digest_matches; do
+  test_cflags_clang test_ldflags test_bad_args test_digest_format test_fixture_digest_matches \
+  test_check_not_vendored test_check_clean test_check_edited_fails test_check_extra_file_fails \
+  test_check_missing_file_fails test_check_foreign_digest_fails test_check_family_digest_passes \
+  test_check_behind_v1_warns test_check_no_v1_warns test_check_unknown_ref_fails \
+  test_sync_dirty_refuses test_sync_contents; do
   rc=0
   "$t" || rc=$?
   check "$t" "$rc"

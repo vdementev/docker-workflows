@@ -13,3 +13,5 @@ Shared build kit for the image family. Edit only in docker-workflows; image repo
 | `elf-audit.sh` | `elf-audit.sh IMAGE [PATH...]`. ELF hardening audit; Wolfi-packaged files are reported, not failed. `ELF_AUDIT_PAC_ONLY="<glob>..."` accepts PAC-only landing pads on arm64. |
 | `uarch.sh` | `uarch.sh IMAGE baseline\|v3 BINARY [ARGS...]`. Runs under `qemu-x86_64-static -cpu Nehalem`, then natively. `QEMU` overrides the path. |
 | `tests/docker.sh` | Docker tests (AMS or CI) over `tests/fixture/Dockerfile`, built with context `kit/`. |
+| `sync.sh` | `sync.sh REPO_DIR`. Run from a clean docker-workflows checkout: copies every kit file except `tests/` into `REPO_DIR/kit/`, deletes vendored files no longer in the kit, writes `kit/KIT_REF` (the checkout's `HEAD`). Refuses when `kit/` has uncommitted changes. |
+| `check.sh` | `check.sh REPO_DIR KIT_SRC_DIR`. CI check; `KIT_SRC_DIR` is a docker-workflows clone with `KIT_REF` and `v1`. Skips when `REPO_DIR/kit/KIT_REF` is absent. Fails on vendored files that differ from `KIT_REF`, extra or missing files, and any `wolfi-base@sha256:` pin outside `kit/` that is not the family digest. Warns when `KIT_REF` is behind `v1`. |
