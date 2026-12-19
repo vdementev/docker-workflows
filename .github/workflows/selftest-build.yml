@@ -1,0 +1,92 @@
+name: selftest-build
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/build-image.yml"
+      - ".github/workflows/selftest-build.yml"
+      - "kit/**"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-image.yml"
+      - ".github/workflows/selftest-build.yml"
+      - "kit/**"
+
+permissions:
+  contents: read
+
+jobs:
+  # One call per level, not a matrix: a matrix job exposes the outputs of a single leg.
+  # docs-paths matches nothing so a kit/README.md-only change still builds and has tags.
+  baseline:
+    uses: ./.github/workflows/build-image.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      image: fixture
+      namespace: kit-selftest
+      push: false
+      tags: type=raw,value=latest
+      context: kit
+      dockerfile: kit/tests/fixture/Dockerfile
+      target: good
+      uarch: baseline
+      test-command: kit/tests/fixture/tests.sh
+      uarch-command: kit/uarch.sh "$IMAGE" "$UARCH" /usr/local/bin/hello
+      elf-audit: true
+      arm64-smoke: docker run --rm "$IMAGE" /usr/local/bin/hello
+      version-command: echo 1.2.3
+      version-tag-suffix: -fixture
+      cache-scope: selftest
+      docs-paths: "-"
+
+  v3:
+    uses: ./.github/workflows/build-image.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      image: fixture
+      namespace: kit-selftest
+      push: false
+      tags: type=raw,value=latest
+      context: kit
+      dockerfile: kit/tests/fixture/Dockerfile
+      target: good
+      uarch: v3
+      test-command: kit/tests/fixture/tests.sh
+      uarch-command: kit/uarch.sh "$IMAGE" "$UARCH" /usr/local/bin/hello
+      elf-audit: true
+      arm64-smoke: docker run --rm "$IMAGE" /usr/local/bin/hello
+      version-command: echo 1.2.3
+      version-tag-suffix: -fixture
+      cache-scope: selftest
+      docs-paths: "-"
+
+  tags:
+    needs: [baseline, v3]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Assert computed tags
+        env:
+          BASELINE_TAGS: ${{ needs.baseline.outputs.tags }}
+          V3_TAGS: ${{ needs.v3.outputs.tags }}
+        run: |
+          fail=0
+          echo "baseline tags:"; echo "$BASELINE_TAGS"
+          echo "v3 tags:"; echo "$V3_TAGS"
+          want() {
+            grep -qxF "kit-selftest/fixture:$2" <<<"$1" || { echo "::error::missing tag $2"; fail=1; }
+          }
+          want "$BASELINE_TAGS" 1.2.3-fixture
+          want "$BASELINE_TAGS" 1.2-fixture
+          want "$BASELINE_TAGS" latest
+          want "$V3_TAGS" 1.2.3-fixture-v3
+          want "$V3_TAGS" 1.2-fixture-v3
+          want "$V3_TAGS" latest-v3
+          if grep -q -- '-v3' <<<"$BASELINE_TAGS"; then echo "::error::baseline tag contains -v3"; fail=1; fi
+          if grep -qv -- '-v3$' <<<"$V3_TAGS"; then echo "::error::v3 tag lacks -v3"; fail=1; fi
+          exit "$fail"

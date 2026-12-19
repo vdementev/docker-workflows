@@ -47,10 +47,12 @@ jobs:
       - name: Check vendored kit against v1 checker
         if: steps.vendored.outputs.vendored == 'true'
         run: |
-          if ! git -C .kit-src show v1:kit/check.sh > "$RUNNER_TEMP/check.sh"; then
+          # Out of the workspace, so check.sh's scan of the caller never reads the kit source.
+          mv "$GITHUB_WORKSPACE/.kit-src" "$RUNNER_TEMP/kit-src"
+          if ! git -C "$RUNNER_TEMP/kit-src" show v1:kit/check.sh > "$RUNNER_TEMP/check.sh"; then
             echo "::error::kit: v1 of $KIT_REPO has no kit/check.sh"
             exit 1
           fi
-          bash "$RUNNER_TEMP/check.sh" "$GITHUB_WORKSPACE" .kit-src
+          bash "$RUNNER_TEMP/check.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/kit-src"
         env:
           KIT_REPO: ${{ inputs.kit-repo }}

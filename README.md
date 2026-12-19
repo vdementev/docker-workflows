@@ -27,6 +27,20 @@ jobs:
 
 Key inputs (see the workflow file for the full list): `namespace` (defaults to the `DOCKERHUB_USERNAME` secret), `dockerfile`, `context`, `target` (Dockerfile stage), `platforms`, `build-args`, `labels` (metadata-action spec), `cache-scope` (set per matrix entry; the GHA cache scope rotates daily so package layers cannot go stale; only pull-request (not fork) and push runs use the cache, scheduled and manual runs build cold), `test-command` (runs with `$IMAGE` pointing at the locally built amd64 image), `version-command` / `version-tag-suffix`, `docs-paths`, `trivy-severity` / `trivy-ignore-unfixed`, `kev-gate`, `license-gate`, `cosign`, `timeout-minutes`.
 
+Opt-in inputs for images built from the family kit (all default to today's behavior):
+
+- `uarch` — `baseline` or `v3`. Passes the build-arg `UARCH` and adds the level to the cache scope. `v3` also appends `-v3` to every tag, after `version-tag-suffix` (`1.2.3-nginx-v3`, `latest-v3`), including the entries of `tags`; `baseline` and empty leave the tags as they are.
+- `uarch-command` — shell command run after the test with `$IMAGE` (the amd64 test image) and `$UARCH` set, e.g. `kit/uarch.sh "$IMAGE" "$UARCH" /usr/sbin/nginx -v`. Installs `qemu-user-static` on the runner.
+- `elf-audit` — `true` runs `kit/elf-audit.sh` on the amd64 test image, and on the arm64 image when `arm64-smoke` is set (with `binutils-aarch64-linux-gnu`). `elf-audit-paths` lists image paths, space-separated; empty uses the script's defaults.
+- `arm64-smoke` — shell command run against a `linux/arm64` build of the image under QEMU, with `$IMAGE` set to it. The arm64 image is built with `--load` and reads the job's cache.
+- `kit-repo` — repository the kit check clones (default `vdementev/docker-workflows`).
+
+The workflow exposes the computed metadata tags as the output `tags` (one per line). `selftest-build.yml` calls the workflow on the kit fixture and asserts the baseline and v3 tag sets.
+
+### Vendoring the kit
+
+An image repo copies the kit with `kit/sync.sh <repo>` from a clean docker-workflows checkout; it writes `kit/KIT_REF`, the kit commit. A first job, `kit`, runs for every caller: without `kit/KIT_REF` it skips with a notice; with it, it clones `kit-repo` and runs the `check.sh` from `v1` (never the vendored copy) against the caller. `build` needs `kit` and fails when it did not succeed, so a stale or edited vendored kit fails the required `… / build` check instead of skipping it. `elf-audit: true` needs `kit/elf-audit.sh` and a `uarch-command` that runs `kit/uarch.sh` needs that file; when one is missing the build fails with `kit/<file> missing: vendor the kit (kit/sync.sh)`. `kit-check.yml` runs the same check as a standalone workflow.
+
 `environment` (a caller-repo environment holding `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN`, e.g. `release` restricted to `main`): `build-image.yml` enters it only when `push` is true, so pull-request runs never see the credentials. `sync-description.yml` takes the same input. The caller must still pass `secrets: inherit`: a called workflow resolves environment secrets only through inherited secrets ([actions/runner#4453](https://github.com/actions/runner/issues/4453)).
 
 `secrets: inherit` only reaches workflows owned by the same account or organization. That is why this repo is mirrored to [LotusWebAgency/docker-workflows](https://github.com/LotusWebAgency/docker-workflows), with identical commits and tags: `LotusWebAgency/*` images call the mirror. Both remotes are pushed together; never change one alone.
