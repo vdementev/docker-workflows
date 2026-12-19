@@ -302,6 +302,125 @@ test_sync_contents() {
     [ "$(cat "$T/repo/kit/KIT_REF")" = "$(git -C "$T/dw" rev-parse HEAD)" ]
 }
 
+A64="$(printf 'a%.0s' {1..64})"
+
+profile_of() {
+  local product="$1"
+  shift
+  PRODUCT="$product" nginx_build PRINT_PROFILE=1 VERSION=1 TARBALL_URL=file:///x TARBALL_SHA256="$A64" "$@"
+}
+
+# line_has LINE CMD...: some output line of CMD equals LINE. msg_has TEXT CMD...: the output contains TEXT.
+line_has() {
+  local want="$1" out
+  shift
+  out="$("$@" || true)"
+  grep -qxF -- "$want" <<<"$out"
+}
+
+msg_has() {
+  local want="$1" out
+  shift
+  out="$("$@" || true)"
+  grep -qF -- "$want" <<<"$out"
+}
+
+test_nginx_build_bin_default() {
+  line_has 'bin=/usr/bin/nginx' profile_of nginx && line_has 'bin=/usr/bin/angie' profile_of angie
+}
+
+test_nginx_build_bin_override() {
+  line_has 'bin=/opt/nginx/bin/nginx' profile_of nginx CONFIGURE_EXTRA='--user=x --sbin-path=/opt/nginx/bin/nginx'
+}
+
+test_nginx_build_refuses_usr_sbin() {
+  local out rc=0
+  out="$(profile_of angie CONFIGURE_EXTRA=--sbin-path=/usr/sbin/angie)" || rc=$?
+  [ "$rc" = 1 ] && grep -q 'symlink to /usr/bin' <<<"$out"
+}
+
+test_nginx_build_extra_not_globbed() {
+  mkdir -p "$T/glob"
+  : >"$T/glob/--with-x=a"
+  cd "$T/glob"
+  line_has '--with-x=*' profile_of nginx CONFIGURE_EXTRA='--with-x=* --with-y'
+}
+
+# Option names of an argument list: path values dropped, `=dynamic` kept.
+parity_names() {
+  sed -e '/^#/d' -e '/^$/d' -e 's/=dynamic$/@DYN/' -e 's/=.*//' -e 's/@DYN$/=dynamic/' | sort -u
+}
+
+parity_check() {
+  local product="$1" opt missing=0
+  while IFS= read -r opt; do
+    grep -qxF "$product|$opt" < <(cut -d'|' -f1,2 "$KIT/tests/parity/drops.txt") && continue
+    echo "not in the $product profile and not in drops.txt: $opt" >&2
+    missing=1
+  done < <(parity_names <"$KIT/tests/parity/$product.args" | comm -23 - <(profile_of "$product" | sed 1d | parity_names))
+  [ "$missing" = 0 ]
+}
+
+test_parity_nginx() { parity_check nginx; }
+test_parity_angie() { parity_check angie; }
+
+test_parity_drops_are_real() {
+  local product opt
+  while IFS='|' read -r product opt _; do
+    case "$product" in '' | '#'*) continue ;; esac
+    grep -qxF -- "$opt" < <(parity_names <"$KIT/tests/parity/$product.args") || { echo "stale drop: $product $opt" >&2; return 1; }
+  done <"$KIT/tests/parity/drops.txt"
+}
+
+test_parity_pcre_jit() {
+  line_has --with-pcre-jit profile_of nginx && line_has --with-pcre-jit profile_of angie
+}
+
+# A tiny nginx source tarball (file://) carrying only src/core/nginx.h.
+mk_src_tarball() {
+  mkdir -p "$T/srctree/nginx-9.9.9/src/core"
+  printf '#define NGINX_VERSION      "9.9.9"\n' >"$T/srctree/nginx-9.9.9/src/core/nginx.h"
+  tar -C "$T/srctree" -cf "$T/nginx.tar" nginx-9.9.9
+  SRC_SHA="$(sha256sum "$T/nginx.tar" | cut -d' ' -f1)"
+}
+
+src_build() {
+  nginx_build TMPDIR="$T" TARBALL_URL="file://$T/nginx.tar" TARBALL_SHA256="$SRC_SHA" "$@"
+}
+
+test_nginx_build_sha_mismatch_extracts_nothing() {
+  local out rc=0
+  mk_src_tarball
+  mkdir -p "$T/stub"
+  printf '#!/bin/sh\ntouch "%s/tar-ran"\nexit 1\n' "$T" >"$T/stub/tar"
+  chmod +x "$T/stub/tar"
+  rm -f "$T/tar-ran"
+  out="$(env -i PATH="$T/stub:$PATH" KIT_ARCH=amd64 COMPILER=gcc TMPDIR="$T" VERSION=9.9.9 \
+    TARBALL_URL="file://$T/nginx.tar" TARBALL_SHA256="$A64" bash "$KIT/nginx-build.sh" nginx 2>&1)" || rc=$?
+  [ "$rc" = 1 ] && grep -q 'sha256 mismatch' <<<"$out" && [ ! -e "$T/tar-ran" ]
+}
+
+test_nginx_build_version_mismatch() {
+  mk_src_tarball
+  msg_has 'tarball carries nginx 9.9.9, VERSION says 1.2.3' src_build VERSION=1.2.3
+}
+
+test_nginx_build_malformed_module_spec() {
+  local out rc=0
+  mk_src_tarball
+  out="$(src_build VERSION=9.9.9 MODULES='no-equals-sign')" || rc=$?
+  [ "$rc" = 1 ] && grep -q 'module spec must be name=url@sha256' <<<"$out" &&
+    msg_has 'module spec must be name=url@sha256' src_build VERSION=9.9.9 MODULES="m=file:///x@short"
+}
+
+test_nginx_build_module_name_dotdot() {
+  mk_src_tarball
+  local name
+  for name in .. . .hidden a/b; do
+    msg_has 'module spec must be name=url@sha256' src_build VERSION=9.9.9 MODULES="$name=file:///x@$A64" || return 1
+  done
+}
+
 for t in test_cflags_amd64_baseline test_cflags_amd64_v3 test_cflags_arm64_v3 test_cflags_cxx \
   test_cflags_clang test_ldflags test_bad_args test_bad_level test_digest_format test_fixture_digest_matches \
   test_check_not_vendored test_check_clean test_check_edited_fails test_check_extra_file_fails \
@@ -312,7 +431,11 @@ for t in test_cflags_amd64_baseline test_cflags_amd64_v3 test_cflags_arm64_v3 te
   test_check_symlink_fails test_check_branch_ref_fails test_check_unmerged_ref_fails \
   test_sync_dirty_refuses test_sync_off_main_refuses test_sync_contents \
   test_nginx_build_bad_product test_nginx_build_needs_version test_nginx_build_bad_sha \
-  test_nginx_build_bad_uarch test_nginx_build_v3_needs_gate_image; do
+  test_nginx_build_bad_uarch test_nginx_build_v3_needs_gate_image \
+  test_nginx_build_bin_default test_nginx_build_bin_override test_nginx_build_refuses_usr_sbin \
+  test_nginx_build_extra_not_globbed test_parity_nginx test_parity_angie test_parity_drops_are_real \
+  test_parity_pcre_jit test_nginx_build_sha_mismatch_extracts_nothing test_nginx_build_version_mismatch \
+  test_nginx_build_malformed_module_spec test_nginx_build_module_name_dotdot; do
   rc=0
   "$t" || rc=$?
   check "$t" "$rc"

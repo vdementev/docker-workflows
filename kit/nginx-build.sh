@@ -12,6 +12,11 @@
 #   PROFILE         configure profile, default = the product: nginx or angie.
 #   CONFIGURE_EXTRA extra configure arguments, split on whitespace and appended
 #                   after the profile, so a repeated option (--pid-path, ...) wins.
+#                   The effective --sbin-path (the last one) is where the binary is
+#                   looked for; one under /usr/sbin is refused, because Wolfi's
+#                   /usr/sbin is a symlink to /usr/bin.
+#   PRINT_PROFILE   1: print `bin=<sbin path>` and the effective arguments, then exit
+#                   (the unit tests use it).
 #   MODULES         dynamic modules, one `name=url@sha256` per line. Each tarball is
 #                   sha256-checked and unpacked with its top directory stripped.
 #   MODULE_PATCHES  optional, one `name=/abs/path.patch` per line, applied to that
@@ -56,39 +61,9 @@ need TARBALL_SHA256
 sha_ok "$TARBALL_SHA256" || die "TARBALL_SHA256 must be 64 lowercase hex characters"
 case "$UARCH" in baseline|v3) ;; *) die "UARCH must be baseline or v3, got $UARCH" ;; esac
 
-ARCH="$("$KIT/arch.sh")"
-CFLAGS_KIT="$("$KIT/cflags.sh" "$UARCH" c)"
-LDFLAGS_KIT="$("$KIT/cflags.sh" "$UARCH" ld)"
-GATE=0
-if [ "$ARCH" = amd64 ] && [ "$UARCH" = v3 ]; then
-  GATE=1
-  need ISA_GATE_IMAGE
-fi
-
-WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
-
-# fetch URL SHA256 DEST: download, verify, unpack with the top directory stripped.
-fetch() {
-  local url="$1" sha="$2" dest="$3"
-  curl -fsSL --retry 3 "$url" -o "$WORK/dl.tar"
-  echo "$sha  $WORK/dl.tar" | sha256sum -c - >/dev/null || die "sha256 mismatch for $url"
-  mkdir -p "$dest"
-  tar -xf "$WORK/dl.tar" -C "$dest" --strip-components=1
-  rm -f "$WORK/dl.tar"
-}
-
-SRC="$WORK/src"
-fetch "$TARBALL_URL" "$TARBALL_SHA256" "$SRC"
-case "$PRODUCT" in
-  nginx) have="$(sed -n 's/^#define NGINX_VERSION *"\(.*\)"/\1/p' "$SRC/src/core/nginx.h")" ;;
-  angie) have="$(sed -n 's/^#define ANGIE_VERSION *"\(.*\)"/\1/p' "$SRC/src/core/angie.h")" ;;
-esac
-[ "$have" = "$VERSION" ] || die "tarball carries $PRODUCT $have, VERSION says $VERSION"
-
 # Profiles: the configure arguments `nginx -V` / `angie -V` report in the current
-# dementev/nginx and dementev/angie images, minus build-tree paths and the options
-# that need libraries those images do not ship (xslt, image_filter, geoip, perl).
+# dementev/nginx and dementev/angie images (golden copies in tests/parity/, deliberate
+# drops in tests/parity/drops.txt), plus --with-pcre-jit.
 # The binary lives in /usr/bin because Wolfi merges /usr/sbin into it.
 case "$PROFILE" in
   nginx)
@@ -105,7 +80,7 @@ case "$PROFILE" in
       --http-uwsgi-temp-path=/var/lib/nginx/tmp/uwsgi
       --http-scgi-temp-path=/var/lib/nginx/tmp/scgi
       --user=nginx --group=nginx
-      --with-threads --with-file-aio --with-compat
+      --with-threads --with-file-aio --with-compat --with-pcre-jit
       --with-http_ssl_module --with-http_v2_module --with-http_v3_module
       --with-http_realip_module --with-http_addition_module --with-http_sub_module
       --with-http_dav_module --with-http_flv_module --with-http_mp4_module
@@ -135,7 +110,7 @@ case "$PROFILE" in
       --http-scgi-temp-path=/var/cache/angie/scgi_temp
       --http-uwsgi-temp-path=/var/cache/angie/uwsgi_temp
       --user=angie --group=angie
-      --with-threads --with-file-aio
+      --with-threads --with-file-aio --with-pcre-jit
       --with-http_acme_module --with-http_addition_module --with-http_auth_request_module
       --with-http_dav_module --with-http_flv_module --with-http_gunzip_module
       --with-http_gzip_static_module --with-http_mp4_module --with-http_random_index_module
@@ -151,6 +126,63 @@ case "$PROFILE" in
   *) die "PROFILE must be nginx or angie, got $PROFILE" ;;
 esac
 
+# CONFIGURE_EXTRA is split on whitespace on purpose, without globbing.
+set -f
+# shellcheck disable=SC2206
+EXTRA_ARGS=($CONFIGURE_EXTRA)
+set +f
+
+# profile_opt --name: the value configure ends up with (the last occurrence wins).
+profile_opt() {
+  printf '%s\n' "${PROFILE_ARGS[@]}" "${EXTRA_ARGS[@]}" | sed -n "s|^$1=||p" | tail -1
+}
+
+# The binary path configure ends up with. Wolfi's /usr/sbin is a symlink to /usr/bin,
+# so a real /usr/sbin directory in the rootfs would clobber it on `COPY --from=... /`.
+SBIN="$(profile_opt --sbin-path)"
+case "$SBIN" in
+  /usr/sbin/*) die "--sbin-path=$SBIN: /usr/sbin is a symlink to /usr/bin on Wolfi, use /usr/bin/${SBIN##*/}" ;;
+  /*) ;;
+  *) die "--sbin-path must be absolute, got '$SBIN'" ;;
+esac
+
+if [ "${PRINT_PROFILE:-}" = 1 ]; then
+  echo "bin=$SBIN"
+  printf '%s\n' "${PROFILE_ARGS[@]}" "${EXTRA_ARGS[@]}"
+  exit 0
+fi
+
+ARCH="$("$KIT/arch.sh")"
+CFLAGS_KIT="$("$KIT/cflags.sh" "$UARCH" c)"
+LDFLAGS_KIT="$("$KIT/cflags.sh" "$UARCH" ld)"
+GATE=0
+if [ "$ARCH" = amd64 ] && [ "$UARCH" = v3 ]; then
+  GATE=1
+  need ISA_GATE_IMAGE
+fi
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+# fetch URL SHA256 DEST: download, verify, unpack with the top directory stripped.
+fetch() {
+  local url="$1" sha="$2" dest="$3"
+  curl -fsSL --proto '=https,file' --retry 3 -o "$WORK/dl.tar" -- "$url"
+  echo "$sha  $WORK/dl.tar" | sha256sum -c - >/dev/null || die "sha256 mismatch for $url"
+  mkdir -p "$dest"
+  tar -xf "$WORK/dl.tar" -C "$dest" --strip-components=1
+  rm -f "$WORK/dl.tar"
+}
+
+SRC="$WORK/src"
+fetch "$TARBALL_URL" "$TARBALL_SHA256" "$SRC"
+case "$PRODUCT" in
+  nginx) have="$(sed -n 's/^#define NGINX_VERSION *"\(.*\)"/\1/p' "$SRC/src/core/nginx.h")" ;;
+  angie) have="$(sed -n 's/^#define ANGIE_VERSION *"\(.*\)"/\1/p' "$SRC/src/core/angie.h")" ;;
+esac
+[ "$have" = "$VERSION" ] || die "tarball carries $PRODUCT $have, VERSION says $VERSION"
+
+
 # Modules: fetch, patch, wire in.
 MODULE_ARGS=()
 declare -A MODULE_DIRS=()
@@ -158,7 +190,7 @@ while IFS= read -r spec; do
   [ -n "$spec" ] || continue
   name="${spec%%=*}"
   rest="${spec#*=}"
-  if [ "$name" = "$spec" ] || ! [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]]; then die "module spec must be name=url@sha256: $spec"; fi
+  if [ "$name" = "$spec" ] || ! [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then die "module spec must be name=url@sha256: $spec"; fi
   url="${rest%@*}"
   sha="${rest##*@}"
   if [ "$url" = "$rest" ] || [ -z "$url" ] || ! sha_ok "$sha"; then die "module spec must be name=url@sha256: $spec"; fi
@@ -188,15 +220,8 @@ for dir in "${MODULE_DIRS[@]}"; do
   fi
 done
 
-# CONFIGURE_EXTRA is split on whitespace on purpose.
-# shellcheck disable=SC2206
-EXTRA_ARGS=($CONFIGURE_EXTRA)
 
-# profile_opt --name: the value configure ends up with (the last occurrence wins).
-profile_opt() {
-  printf '%s\n' "${PROFILE_ARGS[@]}" "${EXTRA_ARGS[@]}" | sed -n "s|^$1=||p" | tail -1
-}
-
+unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
 cd "$SRC"
 ./configure \
   "${PROFILE_ARGS[@]}" \
@@ -219,7 +244,7 @@ ROOT="$OUT/rootfs"
 rm -rf "${ROOT:?}"
 make install DESTDIR="$ROOT" >/dev/null
 
-BIN="$ROOT/usr/bin/$PRODUCT"
+BIN="$ROOT$SBIN"
 [ -x "$BIN" ] || die "expected $BIN after install"
 rm -rf "${ROOT:?}$(profile_opt --prefix)/html"
 find "$ROOT" -name '*.default' -delete
