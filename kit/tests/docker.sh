@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Docker tests for the image audits. Needs Docker, qemu-x86_64-static and, on the
+# Docker tests for the image audits. Needs Docker, a static qemu-x86_64 and, on the
 # host, readelf, objdump and file. Builds the fixture and removes its images on exit.
 set -uo pipefail
 KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

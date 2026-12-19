@@ -5,15 +5,23 @@
 #
 # Runs BINARY ARGS under qemu-user with a Nehalem CPU (x86-64-v2, no AVX2): a v3
 # binary must refuse with exit 127 and the gate message, a baseline binary must
-# run. Then runs it natively, which must exit 0. QEMU overrides the qemu path.
+# run. Then runs it natively, which must exit 0. QEMU overrides the qemu path;
+# else qemu-x86_64-static, else a statically linked qemu-x86_64.
 set -uo pipefail
 IMAGE="${1:?usage: $0 IMAGE baseline|v3 BINARY [ARGS...]}"
 UARCH="${2:?usage: $0 IMAGE baseline|v3 BINARY [ARGS...]}"
 BINARY="${3:?usage: $0 IMAGE baseline|v3 BINARY [ARGS...]}"
 shift 3
 case "$UARCH" in baseline|v3) ;; *) echo "uarch must be baseline or v3, got $UARCH" >&2; exit 2 ;; esac
-QEMU="${QEMU:-$(command -v qemu-x86_64-static || true)}"
-[ -x "$QEMU" ] || { echo "no qemu-x86_64-static on this host" >&2; exit 2; }
+if [ -z "${QEMU:-}" ]; then
+    QEMU="$(command -v qemu-x86_64-static || true)"
+    if [ -z "$QEMU" ]; then
+        # Ubuntu 25.10+ ships the static build as plain qemu-x86_64 (package qemu-user).
+        QEMU="$(command -v qemu-x86_64 || true)"
+        [ -z "$QEMU" ] || grep -Eq 'statically linked|static-pie' <<<"$(file -L "$QEMU")" || QEMU=""
+    fi
+fi
+[ -x "$QEMU" ] || { echo "no static qemu-x86_64 on this host" >&2; exit 2; }
 PASS=0; FAIL=0
 ok() { PASS=$((PASS + 1)); echo "  ✓ $1"; }
 ko() { FAIL=$((FAIL + 1)); echo "  ✗ $1"; }
