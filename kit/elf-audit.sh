@@ -31,11 +31,11 @@ for p in "$@"; do
     mkdir -p "$D$(dirname "$p")"
     if ! docker cp -q "$c:$p" "$D$(dirname "$p")/" 2>"$D.err" && [ "$explicit" -gt 0 ]; then
         echo "elf-audit: cannot copy $p from $IMAGE: $(cat "$D.err")" >&2
-        docker rm "$c" >/dev/null
+        docker rm -v "$c" >/dev/null
         exit 1
     fi
 done
-docker rm "$c" >/dev/null
+docker rm -v "$c" >/dev/null
 docker run --rm --init --label claude.adhoc=1 --network none --entrypoint sh "$IMAGE" \
     -c 'apk info -q -L $(apk info -q) 2>/dev/null' | grep -v ' contains:' | sed 's|^|/|' | sort -u > "$D.apk"
 # pads <file>: prints "<exports> <exports starting with a landing pad> <bti> <pac>".
