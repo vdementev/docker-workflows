@@ -63,8 +63,14 @@ test_digest_format() {
   grep -Eq '^cgr\.dev/chainguard/wolfi-base:latest@sha256:[0-9a-f]{64}$' "$KIT/wolfi-base.digest"
 }
 
+test_fixture_digest_matches() {
+  local pinned
+  pinned="$(sed -n 's/^ARG WOLFI_BASE=//p' "$KIT/tests/fixture/Dockerfile")"
+  [ -n "$pinned" ] && [ "$pinned" = "$(cat "$KIT/wolfi-base.digest")" ]
+}
+
 for t in test_cflags_amd64_baseline test_cflags_amd64_v3 test_cflags_arm64_v3 test_cflags_cxx \
-  test_cflags_clang test_ldflags test_bad_args test_digest_format; do
+  test_cflags_clang test_ldflags test_bad_args test_digest_format test_fixture_digest_matches; do
   rc=0
   "$t" || rc=$?
   check "$t" "$rc"
