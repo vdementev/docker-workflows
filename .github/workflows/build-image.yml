@@ -73,6 +73,13 @@ on:
         required: false
         type: string
         default: ""
+      version-tag-levels:
+        description: |
+          Which tags version-command derives: major-minor (<version>, <major.minor>) or
+          major (<version>, <major>). Anything else fails the build.
+        required: false
+        type: string
+        default: major-minor
       cache-scope:
         description: "GHA cache scope; set per matrix entry when one repo builds several variants"
         required: false
@@ -128,6 +135,48 @@ on:
           .gitignore
           renovate.json
           .github/ISSUE_TEMPLATE/*
+      uarch:
+        description: |
+          Microarchitecture level of the build: baseline or v3. Passed to the Dockerfile as
+          the build-arg UARCH and added to the cache scope. v3 also appends -v3 to every tag
+          (after version-tag-suffix; latest becomes latest-v3). Empty changes nothing.
+        required: false
+        type: string
+        default: ""
+      uarch-command:
+        description: |
+          Shell command run after the test, with $IMAGE (the amd64 test image) and $UARCH set,
+          e.g. kit/uarch.sh "$IMAGE" "$UARCH" /usr/sbin/nginx -v. Setting it installs
+          qemu-user on the runner.
+        required: false
+        type: string
+        default: ""
+      elf-audit:
+        description: "Run kit/elf-audit.sh on the amd64 test image, and on the arm64 image when arm64-smoke is set"
+        required: false
+        type: boolean
+        default: false
+      elf-audit-paths:
+        description: "Space-separated image paths for elf-audit; empty uses the script's defaults"
+        required: false
+        type: string
+        default: ""
+      arm64-smoke:
+        description: |
+          Shell command run against a linux/arm64 build of the image under QEMU, with $IMAGE
+          set to it. The arm64 image is built with --load and shares the job's cache.
+        required: false
+        type: string
+        default: ""
+      kit-repo:
+        description: "Repository holding the kit source that a vendored kit/KIT_REF is checked against"
+        required: false
+        type: string
+        default: vdementev/docker-workflows
+    outputs:
+      tags:
+        description: "Tag names (without the image repository) of the published tags, one per line"
+        value: ${{ jobs.build.outputs.tags }}
     # Optional so callers that keep them in `environment` pass none: a job
     # inside an environment reads that environment's secrets instead.
     secrets:
@@ -213,19 +262,93 @@ jobs:
           [ "$count" -le 20 ] || listed="$listed, ... ($count files)"
           finish false "Build skipped (docs-only: $listed)"
 
+  # Callers that vendor the kit (kit/KIT_REF) get it verified against kit-repo at v1;
+  # everyone else passes in seconds. Same logic as kit-check.yml.
+  kit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      self: ${{ steps.vendored.outputs.self }}
+    steps:
+      - name: Checkout caller
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The kit repo itself has kit/ but no KIT_REF (the selftest relies on it); any other
+      # caller with kit/ and no KIT_REF fails, so deleting KIT_REF cannot disable the check.
+      - name: Detect vendored kit
+        id: vendored
+        env:
+          REPO: ${{ github.repository }}
+          KIT_REPO: ${{ inputs.kit-repo }}
+        run: |
+          self=false
+          case "$REPO" in
+            vdementev/docker-workflows|LotusWebAgency/docker-workflows) self=true ;;
+          esac
+          echo "self=$self" >> "$GITHUB_OUTPUT"
+          if [ -f kit/KIT_REF ]; then
+            echo "vendored=true" >> "$GITHUB_OUTPUT"
+          elif [ -e kit ] && [ "$self" = false ]; then
+            echo "::error file=kit::kit: kit/ exists without kit/KIT_REF, so it cannot be checked"
+            exit 1
+          else
+            echo "::notice::kit: not vendored, skipping"
+            echo "vendored=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout kit source
+        if: steps.vendored.outputs.vendored == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.kit-repo }}
+          path: .kit-src
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check vendored kit against v1 checker
+        if: steps.vendored.outputs.vendored == 'true'
+        env:
+          KIT_REPO: ${{ inputs.kit-repo }}
+        run: |
+          # Out of the workspace, so check.sh's scan of the caller never reads the kit source.
+          mv "$GITHUB_WORKSPACE/.kit-src" "$RUNNER_TEMP/kit-src"
+          if ! git -C "$RUNNER_TEMP/kit-src" show v1:kit/check.sh > "$RUNNER_TEMP/check.sh"; then
+            echo "::error::kit check unavailable: $KIT_REPO v1 has no kit/check.sh (kit not released yet)"
+            exit 1
+          fi
+          bash "$RUNNER_TEMP/check.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/kit-src"
+
   build:
-    needs: changes
-    if: needs.changes.outputs.build == 'true'
+    needs: [changes, kit]
+    # !cancelled() plus the kit failure keeps a failed kit check from skipping this job, also on
+    # a docs-only change: the first step fails it instead, so the required `... / build` check
+    # goes red rather than passing as skipped. A failed `changes` still skips it, as before.
+    if: ${{ !cancelled() && (needs.changes.outputs.build == 'true' || needs.kit.result != 'success') }}
     runs-on: ubuntu-latest
     environment: ${{ inputs.push && inputs.environment || '' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
       id-token: write # cosign keyless OIDC
+    outputs:
+      tags: ${{ steps.finaltags.outputs.names }}
     env:
       IMAGE_REPO: ${{ inputs.namespace || secrets.DOCKERHUB_USERNAME }}/${{ inputs.image }}
       TEST_IMAGE: localbuild/${{ inputs.image }}:ci
     steps:
+      - name: Require kit check
+        env:
+          KIT_RESULT: ${{ needs.kit.result }}
+        run: |
+          if [ "$KIT_RESULT" != success ]; then
+            echo "::error::kit check result: $KIT_RESULT"
+            exit 1
+          fi
+
       - name: Cache scope
         # The apt/apk layer is the one that pulls security updates, and a warm
         # GHA cache serves it unchanged for as long as the Dockerfile doesn't
@@ -243,6 +366,8 @@ jobs:
         # previous run's arm64 layers.
         env:
           PUBLISH: ${{ inputs.push }}
+          CACHE_SCOPE: ${{ inputs.cache-scope }}
+          UARCH: ${{ inputs.uarch }}
           FORK_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork }}
         run: |
           set -euo pipefail
@@ -251,7 +376,9 @@ jobs:
           elif [ "$GITHUB_EVENT_NAME" != push ]; then
             exit 0
           fi
-          scope="${{ inputs.cache-scope }}${{ inputs.cache-scope != '' && '-' || '' }}$(date -u +%Y%m%d)"
+          base="$CACHE_SCOPE"
+          [ -z "$UARCH" ] || base="${base:+$base-}$UARCH"
+          scope="${base:+$base-}$(date -u +%Y%m%d)"
           echo "CACHE_FROM=type=gha,scope=$scope" >> "$GITHUB_ENV"
           if [ "$PUBLISH" = true ]; then
             echo "CACHE_TO_PUBLISH=type=gha,mode=max,scope=$scope" >> "$GITHUB_ENV"
@@ -265,6 +392,72 @@ jobs:
           # Nothing after checkout talks to git; don't leave the token in .git/config
           # for a build step or test script to find.
           persist-credentials: false
+
+      - name: Validate kit inputs
+        env:
+          UARCH: ${{ inputs.uarch }}
+          UARCH_COMMAND: ${{ inputs.uarch-command }}
+          ELF_AUDIT: ${{ inputs.elf-audit }}
+          KIT_SELF: ${{ needs.kit.outputs.self }}
+        run: |
+          fail=0
+          need_ref=false
+          case "$UARCH" in
+            ""|baseline|v3) ;;
+            *) echo "::error::uarch must be baseline or v3, got $UARCH"; fail=1 ;;
+          esac
+          if [ "$ELF_AUDIT" = true ] && [ ! -f kit/elf-audit.sh ]; then
+            echo "::error::kit/elf-audit.sh missing: vendor the kit (kit/sync.sh)"
+            fail=1
+          fi
+          [ "$ELF_AUDIT" = true ] && need_ref=true
+          case "$UARCH_COMMAND" in
+            *kit/uarch.sh*)
+              if [ ! -f kit/uarch.sh ]; then
+                echo "::error::kit/uarch.sh missing: vendor the kit (kit/sync.sh)"
+                fail=1
+              fi
+              need_ref=true ;;
+          esac
+          if [ "$need_ref" = true ] && [ "$KIT_SELF" != true ] && [ ! -f kit/KIT_REF ]; then
+            echo "::error::kit/KIT_REF missing: vendor the kit (kit/sync.sh)"
+            fail=1
+          fi
+          exit "$fail"
+
+      # inputs.build-args verbatim, plus UARCH when set and KIT_REF when the caller vendors the
+      # kit, so the test, arm64 and publish builds agree. kit-ref also feeds the image label.
+      - name: Compute build args
+        id: buildargs
+        env:
+          BUILD_ARGS: ${{ inputs.build-args }}
+          UARCH: ${{ inputs.uarch }}
+        run: |
+          value="$BUILD_ARGS"
+          [ -z "$UARCH" ] || value="${value:+$value$'\n'}UARCH=$UARCH"
+          kit_ref=""
+          if [ -f kit/KIT_REF ]; then
+            kit_ref="$(tr -d '[:space:]' < kit/KIT_REF)"
+            if ! [[ "$kit_ref" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error file=kit/KIT_REF::kit/KIT_REF must be a full 40-hex commit, got '$kit_ref'"
+              exit 1
+            fi
+            value="${value:+$value$'\n'}KIT_REF=$kit_ref"
+          fi
+          delim="BUILD_ARGS_$(openssl rand -hex 8)"
+          {
+            printf 'value<<%s\n%s\n%s\n' "$delim" "$value" "$delim"
+            [ -z "$kit_ref" ] || echo "kit-ref=$kit_ref"
+          } >> "$GITHUB_OUTPUT"
+
+      # The host needs a static qemu-x86_64 that kit/uarch.sh mounts into the image. On
+      # Ubuntu 26.04 qemu-user ships it (static-pie) and registers no binfmt handlers, so
+      # setup-qemu-action below stays the only registrar.
+      - name: Install qemu-user
+        if: inputs.uarch-command != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y qemu-user
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -286,7 +479,7 @@ jobs:
           file: ${{ inputs.dockerfile }}
           load: true
           tags: ${{ env.TEST_IMAGE }}
-          build-args: ${{ inputs.build-args }}
+          build-args: ${{ steps.buildargs.outputs.value }}
           target: ${{ inputs.target }}
           cache-from: ${{ env.CACHE_FROM }}
           cache-to: ${{ env.CACHE_TO_TEST }}
@@ -296,6 +489,62 @@ jobs:
         env:
           IMAGE: localbuild/${{ inputs.image }}:ci
         run: ${{ inputs.test-command }}
+
+      # uarch-command and arm64-smoke are caller-authored shell commands inlined like
+      # test-command, not data: the same exception to the env-only rule.
+      - name: Microarchitecture check
+        if: inputs.uarch-command != ''
+        env:
+          IMAGE: ${{ env.TEST_IMAGE }}
+          UARCH: ${{ inputs.uarch }}
+        run: ${{ inputs.uarch-command }}
+
+      - name: ELF audit (amd64)
+        if: inputs.elf-audit
+        env:
+          IMAGE: ${{ env.TEST_IMAGE }}
+          ELF_AUDIT_PATHS: ${{ inputs.elf-audit-paths }}
+        run: |
+          read -ra paths <<<"$ELF_AUDIT_PATHS"
+          kit/elf-audit.sh "$IMAGE" "${paths[@]}"
+
+      - name: Build for arm64 smoke
+        if: inputs.arm64-smoke != ''
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ inputs.context }}
+          file: ${{ inputs.dockerfile }}
+          platforms: linux/arm64
+          load: true
+          tags: ${{ env.TEST_IMAGE }}-arm64
+          build-args: ${{ steps.buildargs.outputs.value }}
+          target: ${{ inputs.target }}
+          cache-from: ${{ env.CACHE_FROM }}
+
+      - name: arm64 smoke
+        if: inputs.arm64-smoke != ''
+        env:
+          IMAGE: ${{ env.TEST_IMAGE }}-arm64
+          DOCKER_DEFAULT_PLATFORM: linux/arm64
+          UARCH: ${{ inputs.uarch }}
+        run: ${{ inputs.arm64-smoke }}
+
+      - name: Install arm64 binutils
+        if: inputs.elf-audit && inputs.arm64-smoke != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils-aarch64-linux-gnu
+
+      - name: ELF audit (arm64)
+        if: inputs.elf-audit && inputs.arm64-smoke != ''
+        env:
+          IMAGE: ${{ env.TEST_IMAGE }}-arm64
+          DOCKER_DEFAULT_PLATFORM: linux/arm64
+          ELF_AUDIT_PATHS: ${{ inputs.elf-audit-paths }}
+          DISASSEMBLER: aarch64-linux-gnu-objdump
+        run: |
+          read -ra paths <<<"$ELF_AUDIT_PATHS"
+          kit/elf-audit.sh "$IMAGE" "${paths[@]}"
 
       # A .trivyignore file in the caller repo root is honored automatically.
       - name: Trivy vulnerability gate
@@ -395,6 +644,7 @@ jobs:
         if: inputs.version-command != ''
         env:
           IMAGE: ${{ env.TEST_IMAGE }}
+          LEVELS: ${{ inputs.version-tag-levels }}
         run: |
           set -euo pipefail
           version="$(${{ inputs.version-command }})"
@@ -402,8 +652,16 @@ jobs:
             [0-9]*.[0-9]*) ;;
             *) echo "version-command printed '$version', which is not a version" >&2; exit 1 ;;
           esac
+          case "$LEVELS" in
+            major-minor|major) ;;
+            *) echo "version-tag-levels must be major-minor or major, got '$LEVELS'" >&2; exit 1 ;;
+          esac
           suffix='${{ inputs.version-tag-suffix }}'
-          series="$(echo "$version" | cut -d. -f1,2)"
+          if [ "$LEVELS" = major ]; then
+            series="$(echo "$version" | cut -d. -f1)"
+          else
+            series="$(echo "$version" | cut -d. -f1,2)"
+          fi
           {
             echo "version=$version"
             echo "tags<<TAGS_EOF"
@@ -426,6 +684,30 @@ jobs:
           labels: |
             ${{ inputs.labels }}
             ${{ steps.version.outputs.version && format('org.opencontainers.image.version={0}', steps.version.outputs.version) || '' }}
+            ${{ steps.buildargs.outputs.kit-ref && format('com.lotuswebagency.kit-ref={0}', steps.buildargs.outputs.kit-ref) || '' }}
+
+      # Suffix after metadata-action, not through its flavor input: flavor would also
+      # suffix org.opencontainers.image.version, which stays the bare upstream version.
+      # `tags` (full references) feeds the build and signing steps; `names` (the part
+      # after the last colon) is the job output, as the full reference embeds the
+      # Docker Hub username secret and the runner drops outputs that contain a secret.
+      - name: Final tags
+        id: finaltags
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          UARCH: ${{ inputs.uarch }}
+        run: |
+          suffix=""
+          [ "$UARCH" = v3 ] && suffix="-v3"
+          delim="TAGS_$(openssl rand -hex 8)"
+          {
+            echo "tags<<$delim"
+            while IFS= read -r tag; do [ -z "$tag" ] || echo "${tag}${suffix}"; done <<<"$TAGS"
+            echo "$delim"
+            echo "names<<$delim"
+            while IFS= read -r tag; do [ -z "$tag" ] || echo "${tag##*:}${suffix}"; done <<<"$TAGS"
+            echo "$delim"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Build and push
         id: push
@@ -438,9 +720,9 @@ jobs:
           push: true
           sbom: true
           provenance: mode=max
-          tags: ${{ steps.meta.outputs.tags }}
+          tags: ${{ steps.finaltags.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: ${{ inputs.build-args }}
+          build-args: ${{ steps.buildargs.outputs.value }}
           target: ${{ inputs.target }}
           cache-from: ${{ env.CACHE_FROM }}
           cache-to: ${{ env.CACHE_TO_PUBLISH }}
@@ -455,7 +737,7 @@ jobs:
         if: inputs.push && inputs.cosign
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
-          TAGS: ${{ steps.meta.outputs.tags }}
+          TAGS: ${{ steps.finaltags.outputs.tags }}
         run: |
           set -euo pipefail
           for tag in $TAGS; do
