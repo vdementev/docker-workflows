@@ -168,7 +168,7 @@ on:
         default: vdementev/docker-workflows
     outputs:
       tags:
-        description: "Tags computed by docker/metadata-action, one per line"
+        description: "Tag names (without the image repository) of the published tags, one per line"
         value: ${{ jobs.build.outputs.tags }}
     # Optional so callers that keep them in `environment` pass none: a job
     # inside an environment reads that environment's secrets instead.
@@ -262,17 +262,32 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+    outputs:
+      self: ${{ steps.vendored.outputs.self }}
     steps:
       - name: Checkout caller
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # The kit repo itself has kit/ but no KIT_REF (the selftest relies on it); any other
+      # caller with kit/ and no KIT_REF fails, so deleting KIT_REF cannot disable the check.
       - name: Detect vendored kit
         id: vendored
+        env:
+          REPO: ${{ github.repository }}
+          KIT_REPO: ${{ inputs.kit-repo }}
         run: |
+          self=false
+          case "$REPO" in
+            "$KIT_REPO"|vdementev/docker-workflows|LotusWebAgency/docker-workflows) self=true ;;
+          esac
+          echo "self=$self" >> "$GITHUB_OUTPUT"
           if [ -f kit/KIT_REF ]; then
             echo "vendored=true" >> "$GITHUB_OUTPUT"
+          elif [ -e kit ] && [ "$self" = false ]; then
+            echo "::error file=kit::kit: kit/ exists without kit/KIT_REF, so it cannot be checked"
+            exit 1
           else
             echo "::notice::kit: not vendored, skipping"
             echo "vendored=false" >> "$GITHUB_OUTPUT"
@@ -302,9 +317,10 @@ jobs:
 
   build:
     needs: [changes, kit]
-    # !cancelled() keeps a failed kit check from skipping this job: the first step fails
-    # it instead, so the required `... / build` check goes red rather than passing as skipped.
-    if: ${{ !cancelled() && needs.changes.outputs.build == 'true' }}
+    # !cancelled() plus the kit failure keeps a failed kit check from skipping this job, also on
+    # a docs-only change: the first step fails it instead, so the required `... / build` check
+    # goes red rather than passing as skipped. A failed `changes` still skips it, as before.
+    if: ${{ !cancelled() && (needs.changes.outputs.build == 'true' || needs.kit.result == 'failure') }}
     runs-on: ubuntu-latest
     environment: ${{ inputs.push && inputs.environment || '' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
@@ -312,7 +328,7 @@ jobs:
       contents: read
       id-token: write # cosign keyless OIDC
     outputs:
-      tags: ${{ inputs.uarch == 'v3' && steps.v3tags.outputs.tags || steps.meta.outputs.tags }}
+      tags: ${{ steps.finaltags.outputs.names }}
     env:
       IMAGE_REPO: ${{ inputs.namespace || secrets.DOCKERHUB_USERNAME }}/${{ inputs.image }}
       TEST_IMAGE: localbuild/${{ inputs.image }}:ci
@@ -375,8 +391,10 @@ jobs:
           UARCH: ${{ inputs.uarch }}
           UARCH_COMMAND: ${{ inputs.uarch-command }}
           ELF_AUDIT: ${{ inputs.elf-audit }}
+          KIT_SELF: ${{ needs.kit.outputs.self }}
         run: |
           fail=0
+          need_ref=false
           case "$UARCH" in
             ""|baseline|v3) ;;
             *) echo "::error::uarch must be baseline or v3, got $UARCH"; fail=1 ;;
@@ -385,13 +403,19 @@ jobs:
             echo "::error::kit/elf-audit.sh missing: vendor the kit (kit/sync.sh)"
             fail=1
           fi
+          [ "$ELF_AUDIT" = true ] && need_ref=true
           case "$UARCH_COMMAND" in
             *kit/uarch.sh*)
               if [ ! -f kit/uarch.sh ]; then
                 echo "::error::kit/uarch.sh missing: vendor the kit (kit/sync.sh)"
                 fail=1
-              fi ;;
+              fi
+              need_ref=true ;;
           esac
+          if [ "$need_ref" = true ] && [ "$KIT_SELF" != true ] && [ ! -f kit/KIT_REF ]; then
+            echo "::error::kit/KIT_REF missing: vendor the kit (kit/sync.sh)"
+            fail=1
+          fi
           exit "$fail"
 
       # inputs.build-args verbatim, plus UARCH when set, so the test, arm64 and publish builds agree.
@@ -630,16 +654,24 @@ jobs:
 
       # Suffix after metadata-action, not through its flavor input: flavor would also
       # suffix org.opencontainers.image.version, which stays the bare upstream version.
-      - name: Suffix tags for v3
-        id: v3tags
-        if: inputs.uarch == 'v3'
+      # `tags` (full references) feeds the build and signing steps; `names` (the part
+      # after the last colon) is the job output, as the full reference embeds the
+      # Docker Hub username secret and the runner drops outputs that contain a secret.
+      - name: Final tags
+        id: finaltags
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
+          UARCH: ${{ inputs.uarch }}
         run: |
+          suffix=""
+          [ "$UARCH" = v3 ] && suffix="-v3"
           delim="TAGS_$(openssl rand -hex 8)"
           {
             echo "tags<<$delim"
-            while IFS= read -r tag; do echo "${tag}-v3"; done <<<"$TAGS"
+            while IFS= read -r tag; do [ -z "$tag" ] || echo "${tag}${suffix}"; done <<<"$TAGS"
+            echo "$delim"
+            echo "names<<$delim"
+            while IFS= read -r tag; do [ -z "$tag" ] || echo "${tag##*:}${suffix}"; done <<<"$TAGS"
             echo "$delim"
           } >> "$GITHUB_OUTPUT"
 
@@ -654,7 +686,7 @@ jobs:
           push: true
           sbom: true
           provenance: mode=max
-          tags: ${{ inputs.uarch == 'v3' && steps.v3tags.outputs.tags || steps.meta.outputs.tags }}
+          tags: ${{ steps.finaltags.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           build-args: ${{ steps.buildargs.outputs.value }}
           target: ${{ inputs.target }}
@@ -671,7 +703,7 @@ jobs:
         if: inputs.push && inputs.cosign
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
-          TAGS: ${{ inputs.uarch == 'v3' && steps.v3tags.outputs.tags || steps.meta.outputs.tags }}
+          TAGS: ${{ steps.finaltags.outputs.tags }}
         run: |
           set -euo pipefail
           for tag in $TAGS; do

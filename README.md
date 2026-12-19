@@ -35,11 +35,19 @@ Opt-in inputs for images built from the family kit (all default to today's behav
 - `arm64-smoke` — shell command run against a `linux/arm64` build of the image under QEMU, with `$IMAGE` set to it. The arm64 image is built with `--load` and reads the job's cache.
 - `kit-repo` — repository the kit check clones (default `vdementev/docker-workflows`).
 
-The workflow exposes the computed metadata tags as the output `tags` (one per line). `selftest-build.yml` calls the workflow on the kit fixture and asserts the baseline and v3 tag sets.
+The workflow exposes the published tag names as the output `tags`, one per line, without the image repository (`latest`, `1.2.3-nginx-v3`): a full reference embeds the `DOCKERHUB_USERNAME` secret, and the runner drops job outputs that contain a secret. `selftest-build.yml` calls the workflow on the kit fixture and asserts the baseline and v3 tag sets.
 
 ### Vendoring the kit
 
-An image repo copies the kit with `kit/sync.sh <repo>` from a clean docker-workflows checkout; it writes `kit/KIT_REF`, the kit commit. A first job, `kit`, runs for every caller: without `kit/KIT_REF` it skips with a notice; with it, it clones `kit-repo` and runs the `check.sh` from `v1` (never the vendored copy) against the caller. `build` needs `kit` and fails when it did not succeed, so a stale or edited vendored kit fails the required `… / build` check instead of skipping it. `elf-audit: true` needs `kit/elf-audit.sh` and a `uarch-command` that runs `kit/uarch.sh` needs that file; when one is missing the build fails with `kit/<file> missing: vendor the kit (kit/sync.sh)`. `kit-check.yml` runs the same check as a standalone workflow.
+An image repo copies the kit with `kit/sync.sh <repo>` from a clean docker-workflows checkout whose `HEAD` is on `main`; it writes `kit/KIT_REF`, the kit commit. A first job, `kit`, runs for every caller: without `kit/` it skips with a notice; with `kit/KIT_REF` it clones `kit-repo` and runs the `check.sh` from `v1` (never the vendored copy) against the caller; `kit/` without `kit/KIT_REF` fails (the kit repo itself is exempt). `build` needs `kit` and fails when it did not succeed, also on a docs-only change, so an edited, extra or missing vendored file, or a `KIT_REF` that is not a commit on the kit repo's `main`, fails the required `… / build` check instead of skipping it. A `KIT_REF` behind `v1` only warns. `elf-audit: true` needs `kit/elf-audit.sh` and a `uarch-command` that runs `kit/uarch.sh` needs that file, and either needs `kit/KIT_REF`; when one is missing the build fails with `kit/<file> missing: vendor the kit (kit/sync.sh)`. `kit-check.yml` runs the same check as a standalone workflow:
+
+```yaml
+jobs:
+  kit:
+    uses: vdementev/docker-workflows/.github/workflows/kit-check.yml@v1
+    permissions:
+      contents: read
+```
 
 `environment` (a caller-repo environment holding `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN`, e.g. `release` restricted to `main`): `build-image.yml` enters it only when `push` is true, so pull-request runs never see the credentials. `sync-description.yml` takes the same input. The caller must still pass `secrets: inherit`: a called workflow resolves environment secrets only through inherited secrets ([actions/runner#4453](https://github.com/actions/runner/issues/4453)).
 

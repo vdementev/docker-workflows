@@ -1,6 +1,6 @@
 # Reusable check that a caller's vendored kit/ matches the pinned kit/KIT_REF commit.
 # The checker is taken from the kit source at v1, never from the vendored copy, so a
-# tampered copy cannot vouch for itself. Callers without kit/KIT_REF skip.
+# tampered copy cannot vouch for itself. Callers without kit/ skip; kit/ without kit/KIT_REF fails (except in the kit repo).
 name: kit-check
 
 on:
@@ -25,11 +25,23 @@ jobs:
         with:
           persist-credentials: false
 
+      # The kit repo itself has kit/ but no KIT_REF; any other caller with kit/ and no
+      # KIT_REF fails, so deleting KIT_REF cannot disable the check.
       - name: Detect vendored kit
         id: vendored
+        env:
+          REPO: ${{ github.repository }}
+          KIT_REPO: ${{ inputs.kit-repo }}
         run: |
+          self=false
+          case "$REPO" in
+            "$KIT_REPO"|vdementev/docker-workflows|LotusWebAgency/docker-workflows) self=true ;;
+          esac
           if [ -f kit/KIT_REF ]; then
             echo "vendored=true" >> "$GITHUB_OUTPUT"
+          elif [ -e kit ] && [ "$self" = false ]; then
+            echo "::error file=kit::kit: kit/ exists without kit/KIT_REF, so it cannot be checked"
+            exit 1
           else
             echo "::notice::kit: not vendored, skipping"
             echo "vendored=false" >> "$GITHUB_OUTPUT"

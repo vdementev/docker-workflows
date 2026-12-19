@@ -79,7 +79,7 @@ jobs:
           echo "baseline tags:"; echo "$BASELINE_TAGS"
           echo "v3 tags:"; echo "$V3_TAGS"
           want() {
-            grep -qxF "kit-selftest/fixture:$2" <<<"$1" || { echo "::error::missing tag $2"; fail=1; }
+            grep -qxF "$2" <<<"$1" || { echo "::error::missing tag $2"; fail=1; }
           }
           want "$BASELINE_TAGS" 1.2.3-fixture
           want "$BASELINE_TAGS" 1.2-fixture
@@ -89,4 +89,5 @@ jobs:
           want "$V3_TAGS" latest-v3
           if grep -q -- '-v3' <<<"$BASELINE_TAGS"; then echo "::error::baseline tag contains -v3"; fail=1; fi
           if grep -qv -- '-v3$' <<<"$V3_TAGS"; then echo "::error::v3 tag lacks -v3"; fail=1; fi
+          if grep -q '[:/]' <<<"$BASELINE_TAGS$V3_TAGS"; then echo "::error::tags output must hold tag names only"; fail=1; fi
           exit "$fail"
