@@ -11,6 +11,10 @@
 set -euo pipefail
 UARCH="${1:-baseline}"
 LANG_KIND="${2:-c}"
+case "$UARCH" in
+  baseline|v3) ;;
+  *) echo "usage: cflags.sh [baseline|v3] [c|cxx|ld]; got level $UARCH" >&2; exit 1 ;;
+esac
 case "$LANG_KIND" in
   c|cxx) ;;
   ld) echo "-pie -Wl,-z,relro -Wl,-z,now -Wl,-z,noexecstack"; exit 0 ;;

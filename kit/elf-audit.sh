@@ -17,15 +17,23 @@
 # imports are counted, not required: a small object can legitimately have no
 # buffer to protect.
 # Files owned by a Wolfi package are reported, not failed: their flags are Wolfi's.
-# Exits 0 only when no other file fails and nothing has setuid/setgid.
+# Exits 0 only when at least one ELF file was audited, no other file fails and
+# nothing has setuid/setgid. An explicit PATH that cannot be copied is an error;
+# a missing default path is not.
 set -uo pipefail
 IMAGE="${1:?usage: $0 IMAGE [PATH...]}"
 shift
+explicit="$#"
 [ "$#" -gt 0 ] || set -- /usr/bin /usr/sbin /usr/lib /usr/libexec /usr/local
-D="$(mktemp -d)"; trap 'rm -rf "$D" "$D.apk" "$D.exp"' EXIT
-c="$(docker create --label claude.adhoc=1 "$IMAGE")"
+D="$(mktemp -d)"; trap 'rm -rf "$D" "$D.apk" "$D.exp" "$D.err"' EXIT
+c="$(docker create --label claude.adhoc=1 "$IMAGE")" && [ -n "$c" ] || { echo "elf-audit: docker create failed for $IMAGE" >&2; exit 1; }
 for p in "$@"; do
-    mkdir -p "$D$(dirname "$p")"; docker cp -q "$c:$p" "$D$(dirname "$p")/" 2>/dev/null
+    mkdir -p "$D$(dirname "$p")"
+    if ! docker cp -q "$c:$p" "$D$(dirname "$p")/" 2>"$D.err" && [ "$explicit" -gt 0 ]; then
+        echo "elf-audit: cannot copy $p from $IMAGE: $(cat "$D.err")" >&2
+        docker rm "$c" >/dev/null
+        exit 1
+    fi
 done
 docker rm "$c" >/dev/null
 docker run --rm --init --label claude.adhoc=1 --network none --entrypoint sh "$IMAGE" \
@@ -98,4 +106,5 @@ while IFS= read -r f; do
 done < <(find "$D" -type f)
 suid="$(docker run --rm --init --label claude.adhoc=1 --network none --entrypoint sh "$IMAGE" -c 'find / -xdev -type f -perm /6000 2>/dev/null | wc -l')"
 echo "$IMAGE: $total ELF files, $bad failing, $base Wolfi-packaged with findings; stack protector in $canary, fortify in $fortify; aarch64 files $arm ($bti bti, $pac paciasp); setuid/setgid files: $suid"
+if [ "$total" -eq 0 ]; then echo "elf-audit: no ELF files found in $*" >&2; exit 1; fi
 [ "$bad" -eq 0 ] && [ "$suid" -eq 0 ]

@@ -11,7 +11,7 @@ BUILT=()
 
 cleanup() {
   [ "${#BUILT[@]}" -eq 0 ] || docker rmi -f "${BUILT[@]}" >/dev/null 2>&1
-  rm -f "$OUT"
+  rm -f "$OUT" "$OUT.build"
 }
 trap cleanup EXIT
 
@@ -38,12 +38,17 @@ test_bad_audit_fails() {
 
 test_pkg_only_passes() {
   "$KIT/elf-audit.sh" kit-fixture:pkg-only-baseline >"$OUT" 2>&1 || { cat "$OUT"; return 1; }
-  grep -q 'Wolfi-packaged' "$OUT"
+  grep -Eq '[1-9][0-9]* Wolfi-packaged' "$OUT"
 }
 
 test_suid_fails() {
   ! "$KIT/elf-audit.sh" kit-fixture:suid-baseline >"$OUT" 2>&1 \
     && grep -q 'setuid/setgid files: 1' "$OUT"
+}
+
+test_audit_missing_path_fails() {
+  ! "$KIT/elf-audit.sh" kit-fixture:good-baseline /no/such/path >"$OUT" 2>&1 \
+    && grep -q 'cannot copy /no/such/path' "$OUT"
 }
 
 test_uarch_v3_refused() {
@@ -67,10 +72,10 @@ for spec in good:baseline bad:baseline pkg-only:baseline suid:baseline; do
   build "${spec%%:*}" "${spec##*:}" || { echo "build failed: $spec"; exit 1; }
 done
 tests=(test_good_baseline_audit test_bad_audit_fails test_pkg_only_passes test_suid_fails
-  test_uarch_baseline_runs test_uarch_detects_missing_gate test_harden_no_su_applets)
+  test_audit_missing_path_fails test_harden_no_su_applets)
 if [ "$ARCH" = amd64 ]; then
   build good v3 || { echo "build failed: good:v3"; exit 1; }
-  tests+=(test_uarch_v3_refused)
+  tests+=(test_uarch_baseline_runs test_uarch_detects_missing_gate test_uarch_v3_refused)
 fi
 for t in "${tests[@]}"; do
   rc=0

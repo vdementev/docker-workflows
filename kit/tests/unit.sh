@@ -59,6 +59,15 @@ test_bad_args() {
   [ "$rc" = 1 ]
 }
 
+test_bad_level() {
+  local rc=0
+  "$KIT/cflags.sh" v4 c >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 1 ] || return 1
+  rc=0
+  "$KIT/cflags.sh" x ld >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 1 ]
+}
+
 test_digest_format() {
   grep -Eq '^cgr\.dev/chainguard/wolfi-base:latest@sha256:[0-9a-f]{64}$' "$KIT/wolfi-base.digest"
 }
@@ -77,7 +86,7 @@ mk_dw() {
   rm -rf "$T/dw" "$T/repo"
   mkdir -p "$T/dw" "$T/repo"
   cp -R "$KIT" "$T/dw/kit"
-  git -C "$T/dw" init -q
+  git -C "$T/dw" init -q -b main
   "${GIT[@]}" -C "$T/dw" add -A
   "${GIT[@]}" -C "$T/dw" commit -q -m a
 }
@@ -134,6 +143,21 @@ test_check_foreign_digest_fails() {
   [ "$rc" = 1 ] && case "$out" in *Dockerfile*) ;; *) return 1 ;; esac
 }
 
+test_check_nested_kit_dir_scanned() {
+  mk_vendored
+  mkdir -p "$T/repo/images/kit"
+  echo "FROM cgr.dev/chainguard/wolfi-base:latest@sha256:$(printf 'b%.0s' {1..64})" >"$T/repo/images/kit/Dockerfile"
+  local out rc=0
+  out="$("$KIT/check.sh" "$T/repo" "$T/dw" 2>&1)" || rc=$?
+  [ "$rc" = 1 ] && case "$out" in *images/kit/Dockerfile*) ;; *) return 1 ;; esac
+}
+
+test_check_markdown_digest_ignored() {
+  mk_vendored
+  echo "was cgr.dev/chainguard/wolfi-base:latest@sha256:$(printf 'b%.0s' {1..64})" >"$T/repo/CHANGELOG.md"
+  "$KIT/check.sh" "$T/repo" "$T/dw" >/dev/null 2>&1
+}
+
 test_check_family_digest_passes() {
   mk_vendored
   echo "FROM $(cat "$KIT/wolfi-base.digest")" >"$T/repo/Dockerfile"
@@ -157,6 +181,66 @@ test_check_no_v1_warns() {
   case "$out" in *"::warning::kit: v1 not found"*) ;; *) return 1 ;; esac
 }
 
+test_check_kit_without_ref_fails() {
+  mk_vendored
+  rm "$T/repo/kit/KIT_REF"
+  local out rc=0
+  out="$("$KIT/check.sh" "$T/repo" "$T/dw" 2>&1)" || rc=$?
+  [ "$rc" = 1 ] && case "$out" in *"without kit/KIT_REF"*) ;; *) return 1 ;; esac
+}
+
+test_check_only_ref_no_spurious_error() {
+  mk_dw
+  mkdir -p "$T/repo/kit"
+  git -C "$T/dw" rev-parse HEAD >"$T/repo/kit/KIT_REF"
+  local out rc=0
+  out="$("$KIT/check.sh" "$T/repo" "$T/dw" 2>&1)" || rc=$?
+  [ "$rc" = 1 ] && case "$out" in *"not part of kit"*) return 1 ;; esac
+}
+
+test_check_symlink_fails() {
+  mk_vendored
+  ln -s cflags.sh "$T/repo/kit/link.sh"
+  local out rc=0
+  out="$("$KIT/check.sh" "$T/repo" "$T/dw" 2>&1)" || rc=$?
+  [ "$rc" = 1 ] && case "$out" in *kit/link.sh*) ;; *) return 1 ;; esac
+}
+
+test_check_branch_ref_fails() {
+  mk_vendored
+  echo main >"$T/repo/kit/KIT_REF"
+  local out rc=0
+  out="$("$KIT/check.sh" "$T/repo" "$T/dw" 2>&1)" || rc=$?
+  [ "$rc" = 1 ] && case "$out" in *"40-hex"*) ;; *) return 1 ;; esac
+}
+
+test_check_unmerged_ref_fails() {
+  mk_vendored
+  "${GIT[@]}" -C "$T/dw" checkout -q -b side
+  echo "# s" >>"$T/dw/kit/cflags.sh"
+  "${GIT[@]}" -C "$T/dw" commit -q -am side
+  git -C "$T/dw" rev-parse HEAD >"$T/repo/kit/KIT_REF"
+  "${GIT[@]}" -C "$T/dw" checkout -q main
+  local out rc=0
+  out="$("$KIT/check.sh" "$T/repo" "$T/dw" 2>&1)" || rc=$?
+  [ "$rc" = 1 ] && case "$out" in *"not on the kit repo's main"*) ;; *) return 1 ;; esac
+}
+
+test_check_ahead_of_v1_warns_differs() {
+  mk_dw
+  "${GIT[@]}" -C "$T/dw" checkout -q -b other
+  echo "# o" >>"$T/dw/kit/cflags.sh"
+  "${GIT[@]}" -C "$T/dw" commit -q -am o
+  "${GIT[@]}" -C "$T/dw" tag v1
+  "${GIT[@]}" -C "$T/dw" checkout -q main
+  echo "# b" >>"$T/dw/kit/cflags.sh"
+  "${GIT[@]}" -C "$T/dw" commit -q -am b
+  "$T/dw/kit/sync.sh" "$T/repo" >/dev/null
+  local out
+  out="$("$KIT/check.sh" "$T/repo" "$T/dw" 2>&1)" || return 1
+  case "$out" in *"::warning::kit differs from v1"*) ;; *) return 1 ;; esac
+}
+
 test_check_unknown_ref_fails() {
   mk_vendored
   echo 0000000000000000000000000000000000000000 >"$T/repo/kit/KIT_REF"
@@ -173,6 +257,16 @@ test_sync_dirty_refuses() {
   [ "$rc" = 1 ]
 }
 
+test_sync_off_main_refuses() {
+  mk_dw
+  "${GIT[@]}" -C "$T/dw" checkout -q -b side
+  echo "# s" >>"$T/dw/kit/cflags.sh"
+  "${GIT[@]}" -C "$T/dw" commit -q -am side
+  local rc=0
+  "$T/dw/kit/sync.sh" "$T/repo" >/dev/null 2>&1 || rc=$?
+  [ "$rc" = 1 ]
+}
+
 test_sync_contents() {
   mk_dw
   mkdir -p "$T/repo/kit"
@@ -183,11 +277,14 @@ test_sync_contents() {
 }
 
 for t in test_cflags_amd64_baseline test_cflags_amd64_v3 test_cflags_arm64_v3 test_cflags_cxx \
-  test_cflags_clang test_ldflags test_bad_args test_digest_format test_fixture_digest_matches \
+  test_cflags_clang test_ldflags test_bad_args test_bad_level test_digest_format test_fixture_digest_matches \
   test_check_not_vendored test_check_clean test_check_edited_fails test_check_extra_file_fails \
   test_check_missing_file_fails test_check_foreign_digest_fails test_check_family_digest_passes \
-  test_check_behind_v1_warns test_check_no_v1_warns test_check_unknown_ref_fails \
-  test_sync_dirty_refuses test_sync_contents; do
+  test_check_nested_kit_dir_scanned test_check_markdown_digest_ignored \
+  test_check_behind_v1_warns test_check_ahead_of_v1_warns_differs test_check_no_v1_warns \
+  test_check_unknown_ref_fails test_check_kit_without_ref_fails test_check_only_ref_no_spurious_error \
+  test_check_symlink_fails test_check_branch_ref_fails test_check_unmerged_ref_fails \
+  test_sync_dirty_refuses test_sync_off_main_refuses test_sync_contents; do
   rc=0
   "$t" || rc=$?
   check "$t" "$rc"

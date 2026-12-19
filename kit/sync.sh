@@ -10,6 +10,12 @@ if [ -n "$(git -C "$here" status --porcelain -- kit/)" ]; then
 fi
 
 ref="$(git -C "$here" rev-parse HEAD)"
+main=main
+git -C "$here" rev-parse -q --verify 'origin/main^{commit}' >/dev/null && main=origin/main
+if ! git -C "$here" merge-base --is-ancestor "$ref" "$main" 2>/dev/null; then
+  echo "kit: HEAD is not on $main, merge it first" >&2
+  exit 1
+fi
 files="$(git -C "$here" ls-tree -r --name-only HEAD -- kit/ | grep -v '^kit/tests/')"
 
 mkdir -p "$dest/kit"
