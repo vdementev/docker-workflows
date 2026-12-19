@@ -312,7 +312,7 @@ jobs:
       contents: read
       id-token: write # cosign keyless OIDC
     outputs:
-      tags: ${{ steps.meta.outputs.tags }}
+      tags: ${{ inputs.uarch == 'v3' && steps.v3tags.outputs.tags || steps.meta.outputs.tags }}
     env:
       IMAGE_REPO: ${{ inputs.namespace || secrets.DOCKERHUB_USERNAME }}/${{ inputs.image }}
       TEST_IMAGE: localbuild/${{ inputs.image }}:ci
@@ -394,6 +394,18 @@ jobs:
           esac
           exit "$fail"
 
+      # inputs.build-args verbatim, plus UARCH when set, so the test, arm64 and publish builds agree.
+      - name: Compute build args
+        id: buildargs
+        env:
+          BUILD_ARGS: ${{ inputs.build-args }}
+          UARCH: ${{ inputs.uarch }}
+        run: |
+          value="$BUILD_ARGS"
+          [ -z "$UARCH" ] || value="${value:+$value$'\n'}UARCH=$UARCH"
+          delim="BUILD_ARGS_$(openssl rand -hex 8)"
+          printf 'value<<%s\n%s\n%s\n' "$delim" "$value" "$delim" >> "$GITHUB_OUTPUT"
+
       # The host needs the qemu-x86_64-static binary that kit/uarch.sh mounts into the image.
       - name: Install qemu-user-static
         if: inputs.uarch-command != ''
@@ -421,9 +433,7 @@ jobs:
           file: ${{ inputs.dockerfile }}
           load: true
           tags: ${{ env.TEST_IMAGE }}
-          build-args: |
-            ${{ inputs.build-args }}
-            ${{ inputs.uarch != '' && format('UARCH={0}', inputs.uarch) || '' }}
+          build-args: ${{ steps.buildargs.outputs.value }}
           target: ${{ inputs.target }}
           cache-from: ${{ env.CACHE_FROM }}
           cache-to: ${{ env.CACHE_TO_TEST }}
@@ -434,6 +444,8 @@ jobs:
           IMAGE: localbuild/${{ inputs.image }}:ci
         run: ${{ inputs.test-command }}
 
+      # uarch-command and arm64-smoke are caller-authored shell commands inlined like
+      # test-command, not data: the same exception to the env-only rule.
       - name: Microarchitecture check
         if: inputs.uarch-command != ''
         env:
@@ -459,9 +471,7 @@ jobs:
           platforms: linux/arm64
           load: true
           tags: ${{ env.TEST_IMAGE }}-arm64
-          build-args: |
-            ${{ inputs.build-args }}
-            ${{ inputs.uarch != '' && format('UARCH={0}', inputs.uarch) || '' }}
+          build-args: ${{ steps.buildargs.outputs.value }}
           target: ${{ inputs.target }}
           cache-from: ${{ env.CACHE_FROM }}
 
@@ -609,7 +619,6 @@ jobs:
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE_REPO }}
-          flavor: ${{ inputs.uarch == 'v3' && 'suffix=-v3,onlatest=true' || '' }}
           tags: |
             ${{ inputs.tags }}
             ${{ steps.version.outputs.tags }}
@@ -618,6 +627,21 @@ jobs:
           labels: |
             ${{ inputs.labels }}
             ${{ steps.version.outputs.version && format('org.opencontainers.image.version={0}', steps.version.outputs.version) || '' }}
+
+      # Suffix after metadata-action, not through its flavor input: flavor would also
+      # suffix org.opencontainers.image.version, which stays the bare upstream version.
+      - name: Suffix tags for v3
+        id: v3tags
+        if: inputs.uarch == 'v3'
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          delim="TAGS_$(openssl rand -hex 8)"
+          {
+            echo "tags<<$delim"
+            while IFS= read -r tag; do echo "${tag}-v3"; done <<<"$TAGS"
+            echo "$delim"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Build and push
         id: push
@@ -630,9 +654,9 @@ jobs:
           push: true
           sbom: true
           provenance: mode=max
-          tags: ${{ steps.meta.outputs.tags }}
+          tags: ${{ inputs.uarch == 'v3' && steps.v3tags.outputs.tags || steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          build-args: ${{ inputs.build-args }}
+          build-args: ${{ steps.buildargs.outputs.value }}
           target: ${{ inputs.target }}
           cache-from: ${{ env.CACHE_FROM }}
           cache-to: ${{ env.CACHE_TO_PUBLISH }}
@@ -647,7 +671,7 @@ jobs:
         if: inputs.push && inputs.cosign
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
-          TAGS: ${{ steps.meta.outputs.tags }}
+          TAGS: ${{ inputs.uarch == 'v3' && steps.v3tags.outputs.tags || steps.meta.outputs.tags }}
         run: |
           set -euo pipefail
           for tag in $TAGS; do
