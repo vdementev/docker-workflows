@@ -280,7 +280,7 @@ jobs:
         run: |
           self=false
           case "$REPO" in
-            "$KIT_REPO"|vdementev/docker-workflows|LotusWebAgency/docker-workflows) self=true ;;
+            vdementev/docker-workflows|LotusWebAgency/docker-workflows) self=true ;;
           esac
           echo "self=$self" >> "$GITHUB_OUTPUT"
           if [ -f kit/KIT_REF ]; then
@@ -320,7 +320,7 @@ jobs:
     # !cancelled() plus the kit failure keeps a failed kit check from skipping this job, also on
     # a docs-only change: the first step fails it instead, so the required `... / build` check
     # goes red rather than passing as skipped. A failed `changes` still skips it, as before.
-    if: ${{ !cancelled() && (needs.changes.outputs.build == 'true' || needs.kit.result == 'failure') }}
+    if: ${{ !cancelled() && (needs.changes.outputs.build == 'true' || needs.kit.result != 'success') }}
     runs-on: ubuntu-latest
     environment: ${{ inputs.push && inputs.environment || '' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
