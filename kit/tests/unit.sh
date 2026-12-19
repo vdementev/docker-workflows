@@ -78,6 +78,32 @@ test_fixture_digest_matches() {
   [ -n "$pinned" ] && [ "$pinned" = "$(cat "$KIT/wolfi-base.digest")" ]
 }
 
+nginx_build() {
+  env -i PATH="$PATH" KIT_ARCH=amd64 COMPILER=gcc "$@" bash "$KIT/nginx-build.sh" "${PRODUCT:-nginx}" 2>&1
+}
+
+test_nginx_build_bad_product() {
+  local rc=0
+  PRODUCT=apache nginx_build >/dev/null || rc=$?
+  [ "$rc" = 1 ]
+}
+
+test_nginx_build_needs_version() {
+  grep -q 'VERSION is required' < <(nginx_build TARBALL_URL=file:///x TARBALL_SHA256="$(printf 'a%.0s' {1..64})")
+}
+
+test_nginx_build_bad_sha() {
+  grep -q 'TARBALL_SHA256 must be 64' < <(nginx_build VERSION=1 TARBALL_URL=file:///x TARBALL_SHA256=abc)
+}
+
+test_nginx_build_bad_uarch() {
+  grep -q 'UARCH must be' < <(nginx_build VERSION=1 TARBALL_URL=file:///x TARBALL_SHA256="$(printf 'a%.0s' {1..64})" UARCH=v4)
+}
+
+test_nginx_build_v3_needs_gate_image() {
+  grep -q 'ISA_GATE_IMAGE is required' < <(nginx_build VERSION=1 TARBALL_URL=file:///x TARBALL_SHA256="$(printf 'a%.0s' {1..64})" UARCH=v3)
+}
+
 T="$(mktemp -d "${TMPDIR:-/tmp}/kit-XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 GIT=(git -c core.fsmonitor=false -c user.name=t -c user.email=t@t -c commit.gpgsign=false)
@@ -284,7 +310,9 @@ for t in test_cflags_amd64_baseline test_cflags_amd64_v3 test_cflags_arm64_v3 te
   test_check_behind_v1_warns test_check_ahead_of_v1_warns_differs test_check_no_v1_warns \
   test_check_unknown_ref_fails test_check_kit_without_ref_fails test_check_only_ref_no_spurious_error \
   test_check_symlink_fails test_check_branch_ref_fails test_check_unmerged_ref_fails \
-  test_sync_dirty_refuses test_sync_off_main_refuses test_sync_contents; do
+  test_sync_dirty_refuses test_sync_off_main_refuses test_sync_contents \
+  test_nginx_build_bad_product test_nginx_build_needs_version test_nginx_build_bad_sha \
+  test_nginx_build_bad_uarch test_nginx_build_v3_needs_gate_image; do
   rc=0
   "$t" || rc=$?
   check "$t" "$rc"
