@@ -31,6 +31,9 @@
 # Output:
 #   $OUT/rootfs/                   the `make install` tree (binary, modules, default
 #                                  conf files); html/ and *.default are removed.
+#                                  usr/share/licenses/<product|module name>/ holds the
+#                                  license files of the core source and every module; the
+#                                  build fails when one has none.
 #   $OUT/runtime-dependencies      one `so:libname.so.N` per line, for `apk add`.
 # Brotli-style modules that expect a bundled deps/brotli get the system headers
 # and libraries linked in. A v3 amd64 build links isa-gate-x86-64-v3.c into the
@@ -243,6 +246,31 @@ make -f objs/Makefile -j"$JOBS" modules
 ROOT="$OUT/rootfs"
 rm -rf "${ROOT:?}"
 make install DESTDIR="$ROOT" >/dev/null
+
+# license_files DIR: the top-level license/notice files of a source tree, one per line.
+license_files() {
+  find "$1" -maxdepth 1 -type f \( -iname 'LICENSE*' -o -iname 'COPYING*' -o -iname 'COPYRIGHT*' -o -iname 'NOTICE*' \) | sort
+}
+
+# ship_licenses NAME DIR: copy DIR's license files to usr/share/licenses/NAME/; fail when it has none.
+ship_licenses() {
+  local name="$1" dir="$2" f found=0
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    install -D -m 0644 "$f" "$ROOT/usr/share/licenses/$name/${f##*/}"
+    found=1
+  done < <(license_files "$dir")
+  [ "$found" = 1 ] || die "no license file (LICENSE*, COPYING*, COPYRIGHT*, NOTICE*) in $name sources"
+}
+
+ship_licenses "$PRODUCT" "$SRC"
+for name in "${!MODULE_DIRS[@]}"; do
+  ship_licenses "$name" "${MODULE_DIRS[$name]}"
+  # A bundled deps/brotli checkout is compiled in; the system one linked in above is not (its package ships its notice).
+  if [ -d "${MODULE_DIRS[$name]}/deps/brotli" ] && [ ! -L "${MODULE_DIRS[$name]}/deps/brotli/c/include" ] && [ -n "$(license_files "${MODULE_DIRS[$name]}/deps/brotli")" ]; then
+    ship_licenses brotli "${MODULE_DIRS[$name]}/deps/brotli"
+  fi
+done
 
 BIN="$ROOT$SBIN"
 [ -x "$BIN" ] || die "expected $BIN after install"

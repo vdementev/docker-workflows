@@ -421,6 +421,37 @@ test_nginx_build_module_name_dotdot() {
   done
 }
 
+# The license helpers of nginx-build.sh, sourced alone (a full build needs the Wolfi toolchain).
+license_env() {
+  local fn
+  fn="$(sed -n '/^license_files() {/,/^}/p;/^ship_licenses() {/,/^}/p' "$KIT/nginx-build.sh")"
+  [ -n "$fn" ] || return 1
+  # shellcheck disable=SC1090
+  source <(printf 'die() { echo "nginx-build: $*" >&2; return 1; }\n%s\n' "$fn")
+}
+
+test_nginx_build_ships_licenses() {
+  mkdir -p "$T/lic/core" "$T/lic/mod" "$T/lic/bare"
+  echo core >"$T/lic/core/LICENSE"
+  echo mod >"$T/lic/mod/COPYING.txt"
+  echo notice >"$T/lic/mod/notice"
+  echo readme >"$T/lic/bare/README"
+  (
+    ROOT="$T/lic/root"
+    license_env || exit 1
+    ship_licenses nginx "$T/lic/core" && ship_licenses brotli "$T/lic/mod" || exit 1
+    [ -f "$ROOT/usr/share/licenses/nginx/LICENSE" ] && [ -f "$ROOT/usr/share/licenses/brotli/COPYING.txt" ] &&
+      [ -f "$ROOT/usr/share/licenses/brotli/notice" ] || exit 1
+    ! out="$(ship_licenses bare "$T/lic/bare" 2>&1)" && grep -q 'no license file.*in bare sources' <<<"$out"
+  )
+}
+
+test_nginx_build_wires_licenses() {
+  # shellcheck disable=SC2016
+  grep -q '^ship_licenses "\$PRODUCT" "\$SRC"$' "$KIT/nginx-build.sh" &&
+    grep -q 'for name in "\${!MODULE_DIRS\[@\]}"' "$KIT/nginx-build.sh"
+}
+
 for t in test_cflags_amd64_baseline test_cflags_amd64_v3 test_cflags_arm64_v3 test_cflags_cxx \
   test_cflags_clang test_ldflags test_bad_args test_bad_level test_digest_format test_fixture_digest_matches \
   test_check_not_vendored test_check_clean test_check_edited_fails test_check_extra_file_fails \
@@ -435,7 +466,8 @@ for t in test_cflags_amd64_baseline test_cflags_amd64_v3 test_cflags_arm64_v3 te
   test_nginx_build_bin_default test_nginx_build_bin_override test_nginx_build_refuses_usr_sbin \
   test_nginx_build_extra_not_globbed test_parity_nginx test_parity_angie test_parity_drops_are_real \
   test_parity_pcre_jit test_nginx_build_sha_mismatch_extracts_nothing test_nginx_build_version_mismatch \
-  test_nginx_build_malformed_module_spec test_nginx_build_module_name_dotdot; do
+  test_nginx_build_malformed_module_spec test_nginx_build_module_name_dotdot \
+  test_nginx_build_ships_licenses test_nginx_build_wires_licenses; do
   rc=0
   "$t" || rc=$?
   check "$t" "$rc"

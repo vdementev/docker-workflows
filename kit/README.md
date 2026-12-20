@@ -31,7 +31,7 @@ Run it in a Wolfi build stage that has `build-base bash curl patch pcre2-dev ope
 | `MODULE_PATCHES` | Optional, one `name=/abs/path.patch` per line, applied with `patch -p1 --fuzz=0` before the build. |
 | `OUT` | Output directory, default `/out`. `JOBS`: `make -j`, default `nproc`. |
 
-Output: `$OUT/rootfs/` (copy it to `/` in the final stage; the profile's default `html/` and `*.default` files are already removed, binaries and modules stripped) and `$OUT/runtime-dependencies`, one `so:libname.so.N` per line for `apk add $(cat ...)`. Module file names are the upstream ones (`ngx_http_brotli_filter_module.so`, ...), at the profile's modules path.
+Output: `$OUT/rootfs/` (copy it to `/` in the final stage; the profile's default `html/` and `*.default` files are already removed, binaries and modules stripped), with the upstream license files of the core source and of every module under `usr/share/licenses/<product>/` and `usr/share/licenses/<module name>/` (`LICENSE*`, `COPYING*`, `COPYRIGHT*`, `NOTICE*` from the top of each source tree, plus a bundled `deps/brotli` if one is compiled in; the build fails when a source has none). Also `$OUT/runtime-dependencies`, one `so:libname.so.N` per line for `apk add $(cat ...)`. Module file names are the upstream ones (`ngx_http_brotli_filter_module.so`, ...), at the profile's modules path. An image that copies its own license to `usr/share/licenses/<product>/LICENSE` after the rootfs overwrites the upstream one, so give it another file name.
 
 Profiles (the `nginx -V` / `angie -V` of the current `dementev/nginx` and `dementev/angie`, minus build-tree paths and the options that need libraries those images do not ship):
 
