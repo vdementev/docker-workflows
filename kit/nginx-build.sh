@@ -266,8 +266,8 @@ ship_licenses() {
 ship_licenses "$PRODUCT" "$SRC"
 for name in "${!MODULE_DIRS[@]}"; do
   ship_licenses "$name" "${MODULE_DIRS[$name]}"
-  # A bundled deps/brotli checkout is compiled in; the symlinked system one is not (its package ships its notice).
-  if [ -d "${MODULE_DIRS[$name]}/deps/brotli" ] && [ ! -L "${MODULE_DIRS[$name]}/deps/brotli/c" ] && [ -n "$(license_files "${MODULE_DIRS[$name]}/deps/brotli")" ]; then
+  # A bundled deps/brotli checkout is compiled in; the system one linked in above is not (its package ships its notice).
+  if [ -d "${MODULE_DIRS[$name]}/deps/brotli" ] && [ ! -L "${MODULE_DIRS[$name]}/deps/brotli/c/include" ] && [ -n "$(license_files "${MODULE_DIRS[$name]}/deps/brotli")" ]; then
     ship_licenses brotli "${MODULE_DIRS[$name]}/deps/brotli"
   fi
 done
