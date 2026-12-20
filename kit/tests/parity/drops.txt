@@ -1,0 +1,12 @@
+# Deliberate differences between the golden `-V` argument lists and the nginx-build.sh
+# profiles. One per line: product|option (name, `=dynamic` kept)|reason.
+# Path values are not compared, so Wolfi/Debian layout differences need no entry.
+nginx|--with-http_xslt_module=dynamic|the xslt module package was never installed in the image; the module was not usable
+nginx|--with-http_image_filter_module=dynamic|the image_filter module package was never installed in the image; the module was not usable
+nginx|--with-http_geoip_module=dynamic|the geoip module package was never installed in the image; the module was not usable
+nginx|--with-stream_geoip_module=dynamic|same as http_geoip
+nginx|--with-http_perl_module=dynamic|the perl module package was never installed in the image; the module was not usable
+nginx|--with-perl_modules_path|only meaningful with the perl module
+nginx|--add-dynamic-module|third-party modules come in through MODULES (brotli, zstd, headers-more); the rest of Alpine's set was never installed in the image
+angie|--feature-cache|build-tree path of the upstream package build
+angie|--with-ld-opt|the kit's own --with-ld-opt (cflags.sh ld) replaces it

@@ -1,0 +1,70 @@
+# Reusable check that a caller's vendored kit/ matches the pinned kit/KIT_REF commit.
+# The checker is taken from the kit source at v1, never from the vendored copy, so a
+# tampered copy cannot vouch for itself. Callers without kit/ skip; kit/ without kit/KIT_REF fails (except in the kit repo).
+name: kit-check
+
+on:
+  workflow_call:
+    inputs:
+      kit-repo:
+        description: "Repository holding the kit source"
+        required: false
+        type: string
+        default: vdementev/docker-workflows
+
+permissions:
+  contents: read
+
+jobs:
+  kit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout caller
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The kit repo itself has kit/ but no KIT_REF; any other caller with kit/ and no
+      # KIT_REF fails, so deleting KIT_REF cannot disable the check.
+      - name: Detect vendored kit
+        id: vendored
+        env:
+          REPO: ${{ github.repository }}
+          KIT_REPO: ${{ inputs.kit-repo }}
+        run: |
+          self=false
+          case "$REPO" in
+            vdementev/docker-workflows|LotusWebAgency/docker-workflows) self=true ;;
+          esac
+          if [ -f kit/KIT_REF ]; then
+            echo "vendored=true" >> "$GITHUB_OUTPUT"
+          elif [ -e kit ] && [ "$self" = false ]; then
+            echo "::error file=kit::kit: kit/ exists without kit/KIT_REF, so it cannot be checked"
+            exit 1
+          else
+            echo "::notice::kit: not vendored, skipping"
+            echo "vendored=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout kit source
+        if: steps.vendored.outputs.vendored == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.kit-repo }}
+          path: .kit-src
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check vendored kit against v1 checker
+        if: steps.vendored.outputs.vendored == 'true'
+        run: |
+          # Out of the workspace, so check.sh's scan of the caller never reads the kit source.
+          mv "$GITHUB_WORKSPACE/.kit-src" "$RUNNER_TEMP/kit-src"
+          if ! git -C "$RUNNER_TEMP/kit-src" show v1:kit/check.sh > "$RUNNER_TEMP/check.sh"; then
+            echo "::error::kit: v1 of $KIT_REPO has no kit/check.sh"
+            exit 1
+          fi
+          bash "$RUNNER_TEMP/check.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/kit-src"
+        env:
+          KIT_REPO: ${{ inputs.kit-repo }}
