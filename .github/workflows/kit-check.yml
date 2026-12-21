@@ -35,7 +35,7 @@ jobs:
         run: |
           self=false
           case "$REPO" in
-            vdementev/docker-workflows|LotusWebAgency/docker-workflows) self=true ;;
+            vdementev/docker-workflows|LotusWebAgency/docker-images-workflows|LotusWebAgency/docker-workflows) self=true ;;
           esac
           if [ -f kit/KIT_REF ]; then
             echo "vendored=true" >> "$GITHUB_OUTPUT"
