@@ -1,8 +1,8 @@
 # docker-workflows
 
-Reusable GitHub Actions workflows for the [`dementev/*` Docker Hub images](https://hub.docker.com/u/dementev) — the single source of truth for how every image is built, tested, scanned, published, and signed.
+Reusable GitHub Actions workflows for the [`lotuswebagency/*`](https://hub.docker.com/u/lotuswebagency) and [`dementev/*`](https://hub.docker.com/u/dementev) Docker Hub images — the single source of truth for how every image is built, tested, scanned, published, and signed.
 
-Used by: [angie](https://github.com/vdementev/angie-docker) · [nginx](https://github.com/vdementev/nginx-docker) · [adminer](https://github.com/vdementev/adminer-docker) · [mysql-percona](https://github.com/vdementev/mysql-percona-docker) · [nginx-nodejs](https://github.com/LotusWebAgency/nginx-nodejs) (`lotuswebagency/` namespace). [php-fpm-with-ext](https://github.com/vdementev/docker-php-fpm-with-ext) never moved here and is deprecated in favor of [`lotuswebagency/php`](https://github.com/LotusWebAgency/php).
+Used by the `lotuswebagency/` images [angie](https://github.com/LotusWebAgency/docker-images-angie) · [nginx](https://github.com/LotusWebAgency/docker-images-nginx) · [adminer](https://github.com/LotusWebAgency/docker-images-adminer) · [deploy](https://github.com/LotusWebAgency/docker-images-deploy) · [postgres](https://github.com/LotusWebAgency/docker-images-postgres) · [nginx-nodejs](https://github.com/LotusWebAgency/docker-images-nginx-nodejs), and by the deprecated `dementev/` images [angie](https://github.com/vdementev/angie-docker) · [nginx](https://github.com/vdementev/nginx-docker) · [adminer](https://github.com/vdementev/adminer-docker) · [mysql-percona](https://github.com/vdementev/mysql-percona-docker). [`lotuswebagency/php`](https://github.com/LotusWebAgency/docker-images-php) and [`lotuswebagency/mysql-percona`](https://github.com/LotusWebAgency/docker-images-mysql-percona) have their own pipelines.
 
 ## Workflows
 
@@ -51,7 +51,7 @@ jobs:
 
 `environment` (a caller-repo environment holding `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN`, e.g. `release` restricted to `main`): `build-image.yml` enters it only when `push` is true, so pull-request runs never see the credentials. `sync-description.yml` takes the same input. The caller must still pass `secrets: inherit`: a called workflow resolves environment secrets only through inherited secrets ([actions/runner#4453](https://github.com/actions/runner/issues/4453)).
 
-`secrets: inherit` only reaches workflows owned by the same account or organization. That is why this repo is mirrored to [LotusWebAgency/docker-workflows](https://github.com/LotusWebAgency/docker-workflows), with identical commits and tags: `LotusWebAgency/*` images call the mirror. Both remotes are pushed together; never change one alone.
+`secrets: inherit` only reaches workflows owned by the same account or organization. That is why this repo is mirrored to [LotusWebAgency/docker-images-workflows](https://github.com/LotusWebAgency/docker-images-workflows) (named `docker-workflows` until 2026-12-21), with identical commits and tags: `LotusWebAgency/*` images call the mirror. Both remotes are pushed together; never change one alone.
 
 ### Skipping docs-only changes
 
@@ -167,13 +167,13 @@ cosign verify \
   dementev/<image>@<digest>
 ```
 
-The certificate identity is the called `build-image.yml`, not the caller's workflow; pin the caller repo as shown. For `LotusWebAgency/*` callers, which use the mirror, match the mirror's workflow instead:
+The certificate identity is the called `build-image.yml`, not the caller's workflow; pin the caller repo as shown. For `LotusWebAgency/*` callers, which use the mirror, match the mirror's workflow instead (images built before 2026-12-21 carry `LotusWebAgency/docker-workflows` and the caller's old repository name, e.g. `LotusWebAgency/nginx-nodejs`):
 
 ```sh
 cosign verify \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp '^https://github\.com/LotusWebAgency/docker-workflows/\.github/workflows/build-image\.yml@' \
-  --certificate-github-workflow-repository LotusWebAgency/nginx-nodejs \
+  --certificate-identity-regexp '^https://github\.com/LotusWebAgency/docker-images-workflows/\.github/workflows/build-image\.yml@' \
+  --certificate-github-workflow-repository LotusWebAgency/docker-images-nginx-nodejs \
   lotuswebagency/nginx-nodejs@<digest>
 ```
 
@@ -185,11 +185,14 @@ These workflows build and publish:
 
 | Image | What it does |
 |---|---|
-| [`dementev/angie`](https://hub.docker.com/r/dementev/angie) — [source](https://github.com/vdementev/angie-docker) | Public-facing reverse proxy and TLS terminator — Angie, the nginx fork, with brotli, zstd and cache-purge |
-| [`dementev/nginx`](https://hub.docker.com/r/dementev/nginx) — [source](https://github.com/vdementev/nginx-docker) | Static sites and SPAs behind that proxy — brotli/zstd siblings, Prometheus stub_status |
-| [`dementev/mysql-percona`](https://hub.docker.com/r/dementev/mysql-percona) — [source](https://github.com/vdementev/mysql-percona-docker) | Percona Server for MySQL 8.4 LTS, XtraBackup built in, no root inside |
-| [`dementev/adminer`](https://hub.docker.com/r/dementev/adminer) — [source](https://github.com/vdementev/adminer-docker) | Adminer 6 with every driver it supports, for reaching any of the above |
-| [`lotuswebagency/nginx-nodejs`](https://hub.docker.com/r/lotuswebagency/nginx-nodejs) — [source](https://github.com/LotusWebAgency/nginx-nodejs) | Rootless Node.js runtime behind Nginx, with sanitized logs and optional Loki delivery (through the `LotusWebAgency/docker-workflows` mirror) |
+| [`lotuswebagency/nginx-nodejs`](https://hub.docker.com/r/lotuswebagency/nginx-nodejs) — [source](https://github.com/LotusWebAgency/docker-images-nginx-nodejs) | Rootless Node.js runtime behind Nginx, with sanitized logs and optional Loki delivery |
+| [`lotuswebagency/angie`](https://hub.docker.com/r/lotuswebagency/angie) — [source](https://github.com/LotusWebAgency/docker-images-angie) | Public-facing reverse proxy and TLS terminator: Angie, the nginx fork, with brotli, zstd and cache-purge |
+| [`lotuswebagency/nginx`](https://hub.docker.com/r/lotuswebagency/nginx) — [source](https://github.com/LotusWebAgency/docker-images-nginx) | nginx mainline for static sites and SPAs behind that proxy |
+| [`lotuswebagency/adminer`](https://hub.docker.com/r/lotuswebagency/adminer) — [source](https://github.com/LotusWebAgency/docker-images-adminer) | Adminer 6 with ten database drivers and native dumps and restores, for reaching the databases above |
+| [`lotuswebagency/deploy`](https://hub.docker.com/r/lotuswebagency/deploy) — [source](https://github.com/LotusWebAgency/docker-images-deploy) | Docker CLI, buildx, compose, ssh, rsync and friends for CI and deploy jobs, with an sshd sidecar mode |
+| [`lotuswebagency/postgres`](https://hub.docker.com/r/lotuswebagency/postgres) — [source](https://github.com/LotusWebAgency/docker-images-postgres) | Percona Server for PostgreSQL 19 compiled from source on Wolfi, with pgvector, pg_cron and pg_tde, a drop-in for the official image |
+
+Deprecated, final builds December 2026: [`dementev/angie`](https://hub.docker.com/r/dementev/angie), [`dementev/nginx`](https://hub.docker.com/r/dementev/nginx), [`dementev/adminer`](https://hub.docker.com/r/dementev/adminer) and [`dementev/mysql-percona`](https://hub.docker.com/r/dementev/mysql-percona), replaced by the `lotuswebagency/` images of the same name.
 
 ## Maintainer
 
