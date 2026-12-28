@@ -10,6 +10,8 @@ Used by the `lotuswebagency/` images [angie](https://github.com/LotusWebAgency/d
 
 Build → optional test → Trivy vulnerability gate → multi-arch publish → Cosign keyless signing.
 
+The publish job runs QEMU's binfmt, BuildKit and the SBOM generator from digest-pinned images. The publish build is a second build that reuses the tested layers from the builder's cache; when the pushed `linux/amd64` layers differ from the tested image's, the job fails after the push and does not sign.
+
 ```yaml
 jobs:
   build:
@@ -55,7 +57,7 @@ jobs:
 
 ### Skipping docs-only changes
 
-A first job, `changes`, decides whether the build job runs. On `pull_request` it compares the PR's base with its head, on `push` it compares `github.event.before` with the pushed SHA (GitHub compare API, no checkout). If every changed file matches `docs-paths`, the build job is skipped: nothing is built, scanned or published. A job skipped by `if` counts as passing for a required check, so branch protection on `build / build` stays satisfiable, which a `paths-ignore` on the caller would not do. The caller's `needs: build` jobs still run, so a merged `DOCKERHUB.md` edit reaches Docker Hub through `sync-description.yml` without a rebuild.
+A first job, `changes`, decides whether the build job runs. On `pull_request` it compares the PR's base with its head. On `push` it compares the head of the last successful `push` run of the caller's workflow on the branch with the pushed SHA, so a docs-only merge cannot hide a failed or cancelled run of the code before it. Both use the GitHub API, no checkout. A public caller needs no extra permission for the run lookup; on a private repository the token cannot list runs and every push builds. If every changed file matches `docs-paths`, the build job is skipped: nothing is built, scanned or published. A job skipped by `if` counts as passing for a required check, so branch protection on `build / build` stays satisfiable, which a `paths-ignore` on the caller would not do. The caller's `needs: build` jobs still run, so a merged `DOCKERHUB.md` edit reaches Docker Hub through `sync-description.yml` without a rebuild.
 
 `docs-paths` is a newline-separated list of bash `case` patterns (`*` also matches `/`); the default is:
 
@@ -68,7 +70,7 @@ renovate.json
 .github/ISSUE_TEMPLATE/*
 ```
 
-One changed file outside the list builds, and so does anything the job cannot prove: a rename counts both names, and an all-zero `before` (new branch), a failed compare or a file list that may be truncated (300 files or more) builds. `schedule`, `workflow_dispatch` and every other event always build, so the weekly rebuild stays and a rebuild-only release is `gh workflow run ci.yml --ref main`. The job summary states the outcome: `Build skipped (docs-only: ...)` or `Build required (<file> is not a docs path)`. Tests, Dockerfiles, configs and workflows are never docs.
+One changed file outside the list builds, and so does anything the job cannot prove: a rename counts both names, and no successful push run to compare with, rewritten history, a failed lookup or compare or a file list that may be truncated (300 files or more) builds. The build job is skipped only on an explicit verdict: a failed `changes` job builds. `schedule`, `workflow_dispatch` and every other event always build, so the weekly rebuild stays and a rebuild-only release is `gh workflow run ci.yml --ref main`. The job summary states the outcome: `Build skipped (docs-only: ...)` or `Build required (<file> is not a docs path)`. Tests, Dockerfiles, configs and workflows are never docs.
 
 ### Version tags
 
@@ -164,16 +166,18 @@ cosign verify \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity-regexp '^https://github\.com/vdementev/docker-workflows/\.github/workflows/build-image\.yml@' \
   --certificate-github-workflow-repository vdementev/<image>-docker \
+  --certificate-github-workflow-ref refs/heads/main \
   dementev/<image>@<digest>
 ```
 
-The certificate identity is the called `build-image.yml`, not the caller's workflow; pin the caller repo as shown. For `LotusWebAgency/*` callers, which use the mirror, match the mirror's workflow instead (images built before 2026-12-21 carry `LotusWebAgency/docker-workflows` and the caller's old repository name, e.g. `LotusWebAgency/nginx-nodejs`):
+The certificate identity is the called `build-image.yml`, not the caller's workflow; pin the caller repo and branch as shown, or a signature from a run on another ref passes. For `LotusWebAgency/*` callers, which use the mirror, match the mirror's workflow instead (images built before 2026-12-21 carry `LotusWebAgency/docker-workflows` and the caller's old repository name, e.g. `LotusWebAgency/nginx-nodejs`):
 
 ```sh
 cosign verify \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity-regexp '^https://github\.com/LotusWebAgency/docker-images-workflows/\.github/workflows/build-image\.yml@' \
   --certificate-github-workflow-repository LotusWebAgency/docker-images-nginx-nodejs \
+  --certificate-github-workflow-ref refs/heads/main \
   lotuswebagency/nginx-nodejs@<digest>
 ```
 

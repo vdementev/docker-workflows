@@ -65,6 +65,22 @@ jobs:
       cache-scope: selftest
       docs-paths: "-"
 
+  # build-image.yml looks up the caller's last successful push run with a token
+  # that callers grant no `actions: read`.
+  run-lookup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: List push runs with a contents-only token
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha="$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/selftest-build.yml/runs" \
+            -f branch=main -f event=push -f status=success -F per_page=1 --jq '.workflow_runs[0].head_sha // empty')"
+          echo "last successful push run: $sha"
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+
   tags:
     needs: [baseline, v3]
     runs-on: ubuntu-latest

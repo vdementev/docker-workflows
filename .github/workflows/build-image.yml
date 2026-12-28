@@ -2,7 +2,8 @@
 # Callers pass image name, tag spec, and push=true/false; see README.md.
 #
 # Docs-only changes (see docs-paths) skip the build job, so a README edit neither rebuilds
-# nor republishes an image. Schedule, dispatch and every other event always build.
+# nor republishes an image. A push is compared with the last successful push run of the
+# caller's workflow on the branch. Schedule, dispatch and every other event always build.
 #
 # Policy: every action is pinned to a full commit SHA (see the 2026-03 trivy-action
 # tag-hijack, GHSA-69fq-xp46-6x23). Bump pins by editing the SHA and the version comment.
@@ -125,7 +126,9 @@ on:
           Newline-separated bash glob patterns (case-style, so * also matches /) for files
           that are documentation only. On pull_request and push runs the build is skipped
           when every changed file matches one of them; any other file, or a comparison that
-          cannot be made, builds. Schedule, dispatch and other events always build.
+          cannot be made, builds. A push is compared with the head of the last successful
+          push run of the caller's workflow on the branch. Schedule, dispatch and other
+          events always build.
         required: false
         type: string
         default: |
@@ -204,8 +207,10 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
           PUSH_HEAD: ${{ github.sha }}
+          BRANCH: ${{ github.ref_name }}
+          # The caller's workflow, also inside a reusable workflow.
+          WORKFLOW_REF: ${{ github.workflow_ref }}
           DOCS_PATHS: ${{ inputs.docs-paths }}
         run: |
           set -uo pipefail
@@ -220,10 +225,26 @@ jobs:
 
           case "$EVENT" in
             pull_request) base="$PR_BASE"; head="$PR_HEAD" ;;
-            push) base="$PUSH_BEFORE"; head="$PUSH_HEAD" ;;
+            push)
+              # Not `before`: a docs commit that follows a failed or cancelled run of a
+              # code commit must not hide that commit. The token needs no `actions: read`
+              # on a public repository; where the lookup is refused, the run builds.
+              head="$PUSH_HEAD"
+              workflow="${WORKFLOW_REF%%@*}"
+              base="$(gh api -X GET "repos/$REPO/actions/workflows/${workflow##*/}/runs" \
+                -f branch="$BRANCH" -f event=push -f status=success -F per_page=1 \
+                --jq '.workflow_runs[0].head_sha // empty')" ||
+                finish true "Build required (cannot list the runs of ${workflow##*/})"
+              [ -n "$base" ] || finish true "Build required (no successful push run on $BRANCH to compare with)"
+              status="$(gh api "repos/$REPO/compare/$base...$head?per_page=1" --jq '.status')" ||
+                finish true "Build required (compare $base...$head failed)"
+              # Rewritten history: the three-dot file list would not cover the difference.
+              [ "$status" = ahead ] || finish true "Build required ($head is not ahead of $base: $status)"
+              ;;
             *) finish true "Build required ($EVENT run)" ;;
           esac
-          [ -n "${base//0/}" ] || finish true "Build required (no previous commit to compare: new branch)"
+          [ -n "$base" ] || finish true "Build required (no base commit to compare with)"
+          echo "comparing $base...$head"
 
           # Same-repo compare, no checkout. A rename lists both names, so moving a file
           # out of a docs path (or into one) is judged by both ends.
@@ -324,10 +345,11 @@ jobs:
 
   build:
     needs: [changes, kit]
-    # !cancelled() plus the kit failure keeps a failed kit check from skipping this job, also on
-    # a docs-only change: the first step fails it instead, so the required `... / build` check
-    # goes red rather than passing as skipped. A failed `changes` still skips it, as before.
-    if: ${{ !cancelled() && (needs.changes.outputs.build == 'true' || needs.kit.result != 'success') }}
+    # A skipped job passes a required check, so only an explicit `false` from `changes` skips:
+    # a failed `changes` job or an empty output builds. !cancelled() plus the kit failure keeps a
+    # failed kit check from skipping this job, also on a docs-only change: the first step fails
+    # it instead, so the required `... / build` check goes red rather than passing as skipped.
+    if: ${{ !cancelled() && (needs.changes.outputs.build != 'false' || needs.kit.result != 'success') }}
     runs-on: ubuntu-latest
     environment: ${{ inputs.push && inputs.environment || '' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
@@ -339,6 +361,10 @@ jobs:
     env:
       IMAGE_REPO: ${{ inputs.namespace || secrets.DOCKERHUB_USERNAME }}/${{ inputs.image }}
       TEST_IMAGE: localbuild/${{ inputs.image }}:ci
+      # Helper images that run next to the registry credentials and the signing identity.
+      BINFMT_IMAGE: docker.io/tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+      BUILDKIT_IMAGE: docker.io/moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+      SBOM_GENERATOR: docker.io/docker/buildkit-syft-scanner:1.13.0@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430
     steps:
       - name: Require kit check
         env:
@@ -463,9 +489,22 @@ jobs:
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          image: ${{ env.BINFMT_IMAGE }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=${{ env.BUILDKIT_IMAGE }}
+
+      # An action only warns about an input it does not know, so look at what really ran.
+      - name: Check the pinned helper images ran
+        run: |
+          set -euo pipefail
+          ran="$(docker events --since 30m --until "$(date +%s.%N)" --filter type=container --filter event=create --format '{{.Actor.Attributes.image}}')"
+          for image in "$BINFMT_IMAGE" "$BUILDKIT_IMAGE"; do
+            grep -qF "@${image##*@}" <<<"$ran" || { echo "::error::no container was created from $image, got: $ran"; exit 1; }
+          done
 
       - name: Log in to Docker Hub
         if: inputs.push
@@ -485,6 +524,15 @@ jobs:
           target: ${{ inputs.target }}
           cache-from: ${{ env.CACHE_FROM }}
           cache-to: ${{ env.CACHE_TO_TEST }}
+
+      # Read before any caller command runs, so nothing can retag the image first.
+      - name: Record tested layers
+        id: tested
+        if: inputs.push
+        run: |
+          set -euo pipefail
+          layers="$(docker image inspect --format '{{json .RootFS.Layers}}' "$TEST_IMAGE")"
+          echo "layers=$layers" >> "$GITHUB_OUTPUT"
 
       - name: Test
         if: inputs.test-command != ''
@@ -721,7 +769,7 @@ jobs:
           file: ${{ inputs.dockerfile }}
           platforms: ${{ inputs.platforms }}
           push: true
-          sbom: true
+          sbom: generator=${{ env.SBOM_GENERATOR }}
           provenance: mode=max
           tags: ${{ steps.finaltags.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -729,6 +777,35 @@ jobs:
           target: ${{ inputs.target }}
           cache-from: ${{ env.CACHE_FROM }}
           cache-to: ${{ env.CACHE_TO_PUBLISH }}
+
+      # The publish build is a second build. It reuses the tested layers from the builder's
+      # cache; if it did not, what was pushed was never tested and is not signed.
+      - name: Compare published layers with the tested image
+        if: inputs.push && contains(inputs.platforms, 'linux/amd64')
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          TAGS: ${{ steps.finaltags.outputs.tags }}
+          TESTED: ${{ steps.tested.outputs.layers }}
+        run: |
+          set -euo pipefail
+          ref="$(head -n 1 <<<"$TAGS")"
+          ref="${ref%:*}@$DIGEST"
+          for attempt in 1 2 3 4 5; do
+            image="$(docker buildx imagetools inspect "$ref" --format '{{json .Image}}')" && break
+            [ "$attempt" -lt 5 ] || { echo "::error::cannot read $ref"; exit 1; }
+            sleep $((attempt * 10))
+          done
+          # A map by platform for a multi-platform image, else the image config itself.
+          published="$(jq -ce '(.["linux/amd64"] // .).rootfs.diff_ids | select(length > 0)' <<<"$image")" ||
+            { echo "::error::no amd64 layers in $ref"; exit 1; }
+          tested="$(jq -ce 'select(length > 0)' <<<"$TESTED")" || { echo "::error::no tested layers recorded"; exit 1; }
+          if [ "$published" != "$tested" ]; then
+            echo "tested:    $tested"
+            echo "published: $published"
+            echo "::error::the published amd64 image differs from the tested one; it is not signed"
+            exit 1
+          fi
+          echo "published amd64 layers match the tested image"
 
       - name: Install Cosign
         if: inputs.push && inputs.cosign

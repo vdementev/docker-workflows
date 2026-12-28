@@ -1,6 +1,6 @@
 # Fixture for kit/tests/docker.sh. Build context is kit/:
 #   docker buildx build -f kit/tests/fixture/Dockerfile --target <target> --build-arg UARCH=<uarch> kit
-ARG WOLFI_BASE=cgr.dev/chainguard/wolfi-base:latest@sha256:a3d83c66a74e1b56efd55040a69a92e1f7b6d23176636e404379be291b7902f2
+ARG WOLFI_BASE=cgr.dev/chainguard/wolfi-base:latest@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7f32f56e61135f13151995385fc
 
 FROM ${WOLFI_BASE} AS build
 ARG UARCH=baseline
@@ -41,3 +41,17 @@ RUN sh /tmp/harden.sh
 
 FROM good AS suid
 RUN chmod u+s /usr/local/bin/hello
+
+# Cross-built arm64 files for the landing-pad audit; also the aarch64 disassembler of docker.sh.
+FROM ${WOLFI_BASE} AS a64-tools
+RUN apk add --no-cache clang llvm llvm-lld
+COPY tests/fixture/a64.c /src/a64.c
+RUN set -eux; \
+    mkdir -p /out/nopads /out/pads /out/data; \
+    flags="--target=aarch64-linux-gnu -O2 -ffreestanding -nostdlib -fuse-ld=lld -s -Wl,-z,relro,-z,now,-z,noexecstack"; \
+    clang $flags -fPIE -static-pie -mbranch-protection=none /src/a64.c -o /out/nopads/a64; \
+    clang $flags -fPIE -static-pie -mbranch-protection=standard /src/a64.c -o /out/pads/a64; \
+    clang $flags -shared -fPIC -DDATA /src/a64.c -o /out/data/a64.so
+
+FROM ${WOLFI_BASE} AS a64
+COPY --from=a64-tools /out/ /usr/local/a64/
