@@ -452,6 +452,183 @@ test_nginx_build_wires_licenses() {
     grep -q 'for name in "\${!MODULE_DIRS\[@\]}"' "$KIT/nginx-build.sh"
 }
 
+WF="$KIT/../.github/workflows/build-image.yml"
+
+# step_body NAME: the run: script of that build-image.yml step.
+step_body() {
+  awk -v name="      - name: $1" '
+    $0 == name { in_step = 1; next }
+    in_step && /^      - / { exit }
+    in_step && /^        run: \|/ { in_run = 1; next }
+    in_run { if ($0 == "" || /^          /) print substr($0, 11); else exit }
+  ' "$WF"
+}
+
+# A gh that answers the two lookups of the changes job from JSON fixtures through the
+# step's own --jq; a missing fixture is a failed call. Calls are logged.
+mk_gh() {
+  rm -rf "$T/gh"
+  mkdir -p "$T/gh/bin"
+  cat >"$T/gh/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >>"$GH_DIR/calls"
+url=""; expr=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --jq) expr="$2"; shift ;;
+    -f | -F | -X) shift ;;
+    repos/*) url="$1" ;;
+  esac
+  shift
+done
+case "$url" in
+  */runs) f=runs ;;
+  */compare/*'?per_page=1') f=status ;;
+  */compare/*) f=files; url="${url#*/compare/}"; [ "${url%%\?*}" = "$(cat "$GH_DIR/range")" ] || f=other ;;
+esac
+[ -f "$GH_DIR/$f.json" ] || exit 1
+jq -r "$expr" "$GH_DIR/$f.json"
+EOF
+  chmod +x "$T/gh/bin/gh"
+  echo 'BASE...HEAD' >"$T/gh/range"
+  echo '{"workflow_runs":[{"head_sha":"BASE"}]}' >"$T/gh/runs.json"
+  echo '{"status":"ahead"}' >"$T/gh/status.json"
+}
+
+gh_files() {
+  printf '%s\n' "$@" | jq -Rn '{files: [inputs | split(":") | {filename: .[0], previous_filename: .[1]}]}' >"$T/gh/files.json"
+}
+
+# classify EVENT: run the changes step, leave its verdict in $verdict.
+classify() {
+  step_body 'Classify changed files' >"$T/gh/step.sh"
+  [ -s "$T/gh/step.sh" ] || return 1
+  : >"$T/gh/out"
+  env PATH="$T/gh/bin:$PATH" GH_DIR="$T/gh" GITHUB_OUTPUT="$T/gh/out" GITHUB_STEP_SUMMARY=/dev/null \
+    REPO=o/r EVENT="$1" PR_BASE=BASE PR_HEAD=HEAD PUSH_HEAD=HEAD BRANCH=main \
+    WORKFLOW_REF='o/r/.github/workflows/ci.yml@refs/heads/main' \
+    DOCS_PATHS=$'*.md\ndocs/*\n' bash -eo pipefail "$T/gh/step.sh" >"$T/gh/log" || return 1
+  verdict="$(sed -n 's/^build=//p' "$T/gh/out")"
+}
+
+verdict_is() {
+  classify "$2" && [ "$verdict" = "$1" ] || { cat "$T/gh/log" >&2; return 1; }
+}
+
+test_changes_docs_only_skips() {
+  mk_gh
+  gh_files README.md docs/a.png
+  verdict_is false push && grep -qF 'repos/o/r/actions/workflows/ci.yml/runs -f branch=main -f event=push -f status=success' "$T/gh/calls" &&
+    verdict_is false pull_request
+}
+
+test_changes_code_builds() {
+  mk_gh
+  gh_files README.md Dockerfile
+  verdict_is true push && verdict_is true pull_request
+}
+
+test_changes_rename_into_docs_builds() {
+  mk_gh
+  gh_files docs/entrypoint.sh:entrypoint.sh
+  verdict_is true push
+}
+
+test_changes_failed_compare_builds() {
+  mk_gh
+  verdict_is true push && verdict_is true pull_request || return 1
+  gh_files README.md
+  rm "$T/gh/status.json"
+  verdict_is true push
+}
+
+# The commit before this docs-only one changed code and its run was cancelled: the base is
+# still the last successful run, so its files are in the range.
+test_changes_cancelled_predecessor_builds() {
+  mk_gh
+  echo 'LAST_GREEN...HEAD' >"$T/gh/range"
+  echo '{"workflow_runs":[{"head_sha":"LAST_GREEN"}]}' >"$T/gh/runs.json"
+  gh_files Dockerfile README.md
+  verdict_is true push && grep -q 'Dockerfile is not a docs path' "$T/gh/log"
+}
+
+test_changes_no_base_builds() {
+  mk_gh
+  gh_files README.md
+  echo '{"workflow_runs":[]}' >"$T/gh/runs.json"
+  verdict_is true push && grep -q 'no successful push run' "$T/gh/log" || return 1
+  rm "$T/gh/runs.json"
+  verdict_is true push && grep -q 'cannot list the runs' "$T/gh/log"
+}
+
+test_changes_rewritten_history_builds() {
+  mk_gh
+  gh_files README.md
+  echo '{"status":"diverged"}' >"$T/gh/status.json"
+  verdict_is true push
+}
+
+test_changes_other_events_build() {
+  mk_gh
+  gh_files README.md
+  verdict_is true schedule && verdict_is true workflow_dispatch
+}
+
+test_build_skips_only_on_false() {
+  grep -qF "if: \${{ !cancelled() && (needs.changes.outputs.build != 'false' || needs.kit.result != 'success') }}" "$WF"
+}
+
+# shellcheck disable=SC2016 # literal Dockerfile and workflow text
+# Actions ignore unknown inputs, so the exact input names are asserted.
+test_helper_images_pinned_and_passed() {
+  local name
+  for name in BINFMT_IMAGE BUILDKIT_IMAGE SBOM_GENERATOR; do
+    grep -qE "^      $name: docker\.io/[^ ]+:[^ @]+@sha256:[0-9a-f]{64}\$" "$WF" || return 1
+  done
+  grep -qxF '          image: ${{ env.BINFMT_IMAGE }}' "$WF" &&
+    grep -qxF '          driver-opts: image=${{ env.BUILDKIT_IMAGE }}' "$WF" &&
+    grep -qxF '          sbom: generator=${{ env.SBOM_GENERATOR }}' "$WF"
+}
+
+# shellcheck disable=SC2016 # literal Dockerfile and workflow text
+# compare_layers TESTED_JSON IMAGE_JSON: run the post-push layer check with a stub docker.
+compare_layers() {
+  mkdir -p "$T/layers"
+  step_body 'Compare published layers with the tested image' >"$T/layers/step.sh"
+  [ -s "$T/layers/step.sh" ] || return 1
+  printf '#!/bin/sh\necho "$*" >>"%s"\n[ -n "$IMAGE_JSON" ] && echo "$IMAGE_JSON"\n' "$T/layers/calls" >"$T/layers/docker"
+  printf '#!/bin/sh\nexit 0\n' >"$T/layers/sleep"
+  chmod +x "$T/layers/docker" "$T/layers/sleep"
+  : >"$T/layers/calls"
+  rc=0
+  out="$(env PATH="$T/layers:$PATH" DIGEST=sha256:d TAGS=$'u/img:1\nu/img:latest' TESTED="$1" IMAGE_JSON="$2" \
+    bash -eo pipefail "$T/layers/step.sh" 2>&1)" || rc=$?
+}
+
+test_layers_match_passes() {
+  local out rc one='{"rootfs":{"diff_ids":["sha256:a","sha256:b"]}}'
+  compare_layers '["sha256:a","sha256:b"]' "{\"linux/amd64\":$one,\"linux/arm64\":{}}" || return 1
+  [ "$rc" = 0 ] && grep -qF 'imagetools inspect u/img@sha256:d' "$T/layers/calls" || return 1
+  compare_layers '["sha256:a","sha256:b"]' "$one" || return 1
+  [ "$rc" = 0 ]
+}
+
+test_layers_differ_fails() {
+  local out rc
+  compare_layers '["sha256:a"]' '{"linux/amd64":{"rootfs":{"diff_ids":["sha256:c"]}}}' || return 1
+  [ "$rc" = 1 ] && grep -q 'differs from the tested one' <<<"$out"
+}
+
+test_layers_unreadable_fails() {
+  local out rc image
+  for image in '' '{}' '{"linux/arm64":{"rootfs":{"diff_ids":["sha256:a"]}}}'; do
+    compare_layers '["sha256:a"]' "$image" || return 1
+    [ "$rc" != 0 ] || return 1
+  done
+  compare_layers '' '{"rootfs":{"diff_ids":["sha256:a"]}}' || return 1
+  [ "$rc" != 0 ]
+}
+
 for t in test_cflags_amd64_baseline test_cflags_amd64_v3 test_cflags_arm64_v3 test_cflags_cxx \
   test_cflags_clang test_ldflags test_bad_args test_bad_level test_digest_format test_fixture_digest_matches \
   test_check_not_vendored test_check_clean test_check_edited_fails test_check_extra_file_fails \
@@ -467,7 +644,13 @@ for t in test_cflags_amd64_baseline test_cflags_amd64_v3 test_cflags_arm64_v3 te
   test_nginx_build_extra_not_globbed test_parity_nginx test_parity_angie test_parity_drops_are_real \
   test_parity_pcre_jit test_nginx_build_sha_mismatch_extracts_nothing test_nginx_build_version_mismatch \
   test_nginx_build_malformed_module_spec test_nginx_build_module_name_dotdot \
-  test_nginx_build_ships_licenses test_nginx_build_wires_licenses; do
+  test_nginx_build_ships_licenses test_nginx_build_wires_licenses \
+  test_changes_docs_only_skips test_changes_code_builds \
+  test_changes_rename_into_docs_builds test_changes_failed_compare_builds \
+  test_changes_cancelled_predecessor_builds test_changes_no_base_builds \
+  test_changes_rewritten_history_builds test_changes_other_events_build test_build_skips_only_on_false \
+  test_helper_images_pinned_and_passed test_layers_match_passes test_layers_differ_fails \
+  test_layers_unreadable_fails; do
   rc=0
   "$t" || rc=$?
   check "$t" "$rc"

@@ -4,11 +4,13 @@ on:
   pull_request:
     paths:
       - "kit/**"
+      - ".github/workflows/build-image.yml"
       - ".github/workflows/kit-*.yml"
   push:
     branches: [main]
     paths:
       - "kit/**"
+      - ".github/workflows/build-image.yml"
       - ".github/workflows/kit-*.yml"
 
 permissions:
