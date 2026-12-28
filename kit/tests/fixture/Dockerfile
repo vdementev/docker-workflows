@@ -41,3 +41,17 @@ RUN sh /tmp/harden.sh
 
 FROM good AS suid
 RUN chmod u+s /usr/local/bin/hello
+
+# Cross-built arm64 files for the landing-pad audit; also the aarch64 disassembler of docker.sh.
+FROM ${WOLFI_BASE} AS a64-tools
+RUN apk add --no-cache clang llvm llvm-lld
+COPY tests/fixture/a64.c /src/a64.c
+RUN set -eux; \
+    mkdir -p /out/nopads /out/pads /out/data; \
+    flags="--target=aarch64-linux-gnu -O2 -ffreestanding -nostdlib -fuse-ld=lld -s -Wl,-z,relro,-z,now,-z,noexecstack"; \
+    clang $flags -fPIE -static-pie -mbranch-protection=none /src/a64.c -o /out/nopads/a64; \
+    clang $flags -fPIE -static-pie -mbranch-protection=standard /src/a64.c -o /out/pads/a64; \
+    clang $flags -shared -fPIC -DDATA /src/a64.c -o /out/data/a64.so
+
+FROM ${WOLFI_BASE} AS a64
+COPY --from=a64-tools /out/ /usr/local/a64/

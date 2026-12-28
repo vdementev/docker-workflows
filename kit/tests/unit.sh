@@ -452,6 +452,58 @@ test_nginx_build_wires_licenses() {
     grep -q 'for name in "\${!MODULE_DIRS\[@\]}"' "$KIT/nginx-build.sh"
 }
 
+# Dockerfile text on stdin, checked next to a clean vendored kit.
+check_dockerfile() {
+  mk_vendored
+  cat >"$T/repo/${1:-Dockerfile}"
+  rc=0
+  out="$("$KIT/check.sh" "$T/repo" "$T/dw" 2>&1)" || rc=$?
+}
+
+# shellcheck disable=SC2016 # literal Dockerfile and workflow text
+test_check_unpinned_base_fails() {
+  local line out rc
+  for line in 'FROM cgr.dev/chainguard/wolfi-base' 'FROM cgr.dev/chainguard/wolfi-base:latest AS build' \
+    'FROM --platform=$BUILDPLATFORM wolfi-base' 'from wolfi-base:latest' \
+    'ARG BASE=cgr.dev/chainguard/wolfi-base:latest' 'ARG BASE="${BASE:-cgr.dev/chainguard/wolfi-base}"' \
+    'COPY --from=cgr.dev/chainguard/wolfi-base /etc/os-release /' \
+    'RUN --mount=type=bind,from=wolfi-base,target=/w true' 'FROM cgr.dev/chainguard/wolfi-base@${DIGEST}' \
+    $'FROM \\\n  cgr.dev/chainguard/wolfi-base:latest'; do
+    check_dockerfile <<<"$line"
+    if [ "$rc" != 1 ] || ! grep -q 'file=Dockerfile::kit: line [0-9]* uses .*without the family digest' <<<"$out"; then
+      echo "passed: $line" >&2
+      return 1
+    fi
+  done
+}
+
+test_check_unpinned_base_in_named_dockerfile_fails() {
+  local name out rc
+  for name in Dockerfile.nginx app.Dockerfile Containerfile; do
+    check_dockerfile "$name" <<<'FROM cgr.dev/chainguard/wolfi-base:latest'
+    [ "$rc" = 1 ] || { echo "passed: $name" >&2; return 1; }
+  done
+}
+
+test_check_stage_names_and_comments_pass() {
+  local out rc pinned
+  pinned="$(cat "$KIT/wolfi-base.digest")"
+  check_dockerfile <<EOF
+# FROM cgr.dev/chainguard/wolfi-base:latest
+  # wolfi-base
+ARG WOLFI_IMAGE=$pinned
+FROM \${WOLFI_IMAGE} AS wolfi-base
+RUN apk add --no-cache wolfi-baselayout wolfi-base \\
+    # cgr.dev/chainguard/wolfi-base
+    && true
+FROM wolfi-base AS runtime
+COPY --from=wolfi-base /etc/os-release /
+RUN --mount=type=bind,from=wolfi-base,target=/w true
+FROM $pinned
+EOF
+  [ "$rc" = 0 ] || { echo "$out" >&2; return 1; }
+}
+
 WF="$KIT/../.github/workflows/build-image.yml"
 
 # step_body NAME: the run: script of that build-image.yml step.
@@ -645,7 +697,8 @@ for t in test_cflags_amd64_baseline test_cflags_amd64_v3 test_cflags_arm64_v3 te
   test_parity_pcre_jit test_nginx_build_sha_mismatch_extracts_nothing test_nginx_build_version_mismatch \
   test_nginx_build_malformed_module_spec test_nginx_build_module_name_dotdot \
   test_nginx_build_ships_licenses test_nginx_build_wires_licenses \
-  test_changes_docs_only_skips test_changes_code_builds \
+  test_check_unpinned_base_fails test_check_unpinned_base_in_named_dockerfile_fails \
+  test_check_stage_names_and_comments_pass test_changes_docs_only_skips test_changes_code_builds \
   test_changes_rename_into_docs_builds test_changes_failed_compare_builds \
   test_changes_cancelled_predecessor_builds test_changes_no_base_builds \
   test_changes_rewritten_history_builds test_changes_other_events_build test_build_skips_only_on_false \
