@@ -1,6 +1,6 @@
 # Fixture for kit/tests/docker.sh. Build context is kit/:
 #   docker buildx build -f kit/tests/fixture/Dockerfile --target <target> --build-arg UARCH=<uarch> kit
-ARG WOLFI_BASE=cgr.dev/chainguard/wolfi-base:latest@sha256:0832f44406b8c9adac5783a829e2cae1daa7a7f32f56e61135f13151995385fc
+ARG WOLFI_BASE=cgr.dev/chainguard/wolfi-base:latest@sha256:dc17cfca41dcfd5aad6efab3e3c74708112ceef2f53f08fb09c9e5db8cb55127
 
 FROM ${WOLFI_BASE} AS build
 ARG UARCH=baseline
